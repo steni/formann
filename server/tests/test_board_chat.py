@@ -19,6 +19,7 @@ from server.core.chat_policy import (
     ChatPolicy,
     DISALLOWED_CHAT_TOOLS,
     InvalidThreadKeyError,
+    ThreadBusyError,
     build_thread_context,
     validate_thread_key,
 )
@@ -314,6 +315,124 @@ class TestBoardChatBinding(unittest.TestCase):
             self.assertIn("Checkout 500 error", seen_cmds[0][seen_cmds[0].index("--append-system-prompt") + 1])
             self.assertIn("money/billing (Stripe.java)", seen_cmds[1][seen_cmds[1].index("--append-system-prompt") + 1])
 
+    def test_busy_lock_409_release_on_error_and_reset_and_refresh_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            board_path = tmp_path / "board.html"
+            board_path.write_text("<html></html>", encoding="utf-8")
+            skills = McpSkillsBinding(FRAMEWORK_ROOT)
+
+            refreshed_keys: list[str] = []
+            fail_next = {"value": False}
+            seen_cmds: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], _cwd: Path | None) -> Iterator[str]:
+                seen_cmds.append(list(cmd))
+                if fail_next["value"]:
+                    raise RuntimeError("simulated CLI crash")
+                yield json.dumps({"type": "delta", "text": "Part 1 ", "session_id": "sess-lock"}) + "\n"
+                yield json.dumps({"type": "delta", "text": "Part 2", "session_id": "sess-lock"}) + "\n"
+
+            binding = BoardChatBinding(
+                threads_dir=tmp_path / "threads",
+                cli_runner=fake_runner,
+                on_turn_complete=lambda key: refreshed_keys.append(key),
+            )
+
+            # Start turn 1 and pause mid-stream
+            stream1 = binding.send_message("issue:42", "First message")
+            first_ev = next(stream1)
+            self.assertEqual(first_ev.event, "delta")
+            self.assertTrue(binding.get_thread("issue:42").busy)
+
+            # Concurrent send_message on same thread raises ThreadBusyError & HTTP 409
+            with self.assertRaises(ThreadBusyError):
+                binding.send_message("issue:42", "Overlapping message")
+
+            status_msg, _, body_msg = dispatch_http_request(
+                method="POST",
+                path="/api/threads/issue:42/messages",
+                body=json.dumps({"text": "Overlapping HTTP"}).encode("utf-8"),
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=binding,
+            )
+            self.assertEqual(status_msg, 409)
+            self.assertEqual(json.loads(body_msg.decode("utf-8")), {"error": "Thread is currently busy"})
+
+            # Concurrent reset on busy thread also returns 409
+            status_rst, _, body_rst = dispatch_http_request(
+                method="POST",
+                path="/api/threads/issue:42/reset",
+                body=b"",
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=binding,
+            )
+            self.assertEqual(status_rst, 409)
+            self.assertEqual(json.loads(body_rst.decode("utf-8")), {"error": "Thread is currently busy"})
+
+            # A different thread key is NOT blocked
+            other_events = list(binding.send_message("general", "Unblocked thread"))
+            self.assertEqual(other_events[-1].event, "done")
+
+            # Finish turn 1 -> lock released, history persisted, refresh hook invoked, done carries refresh_board
+            rest = list(stream1)
+            self.assertEqual(rest[-1].event, "done")
+            self.assertTrue(rest[-1].data.get("refresh_board"))
+            self.assertFalse(binding.get_thread("issue:42").busy)
+            self.assertEqual(refreshed_keys, ["general", "issue:42"])
+            self.assertEqual(binding.get_thread("issue:42").session_id, "sess-lock")
+
+            # Lock is released on CLI error too
+            fail_next["value"] = True
+            err_events = list(binding.send_message("issue:42", "Trigger failure"))
+            self.assertEqual(err_events[-1].event, "error")
+            self.assertFalse(binding.get_thread("issue:42").busy)
+            fail_next["value"] = False
+
+            # Lock is released on early generator close (client disconnect)
+            abandoned = binding.send_message("issue:42", "Client drops")
+            self.assertTrue(binding.get_thread("issue:42").busy)
+            next(abandoned)
+            abandoned.close()
+            self.assertFalse(binding.get_thread("issue:42").busy)
+
+            # POST /api/threads/issue:42/reset clears history and session_id
+            status_ok, _, body_ok = dispatch_http_request(
+                method="POST",
+                path="/api/threads/issue:42/reset",
+                body=b"",
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=binding,
+            )
+            self.assertEqual(status_ok, 200)
+            reset_payload = json.loads(body_ok.decode("utf-8"))
+            self.assertEqual(reset_payload["messages"], [])
+            self.assertEqual(reset_payload["session_id"], "")
+
+            # Next turn after reset starts fresh without --resume
+            list(binding.send_message("issue:42", "Fresh turn"))
+            self.assertNotIn("--resume", seen_cmds[-1])
+
+    def test_refresh_hook_failure_degrades_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def failing_hook(_key: str) -> None:
+                raise RuntimeError("refresh exploded")
+
+            def fake_runner(_cmd: list[str], _cwd: Path | None) -> Iterator[str]:
+                yield json.dumps({"type": "delta", "text": "Still works", "session_id": "s-ok"}) + "\n"
+
+            binding = BoardChatBinding(
+                threads_dir=Path(tmp) / "threads",
+                cli_runner=fake_runner,
+                on_turn_complete=failing_hook,
+            )
+            events = list(binding.send_message("general", "Hi"))
+            self.assertEqual(events[-1].event, "done")
+            self.assertEqual(binding.get_thread("general").messages[-1].text, "Still works")
+
 
 class TestBoardChatHttpAndDrawer(unittest.TestCase):
     def test_http_endpoints_sse_streaming_and_400_on_invalid_keys(self) -> None:
@@ -419,6 +538,9 @@ class TestBoardChatHttpAndDrawer(unittest.TestCase):
         self.assertIn("Ask Formann", html_out)
         self.assertIn('id="board-thread-drawer"', html_out)
         self.assertIn('id="drawer-fullscreen-btn"', html_out)
+        self.assertIn('id="drawer-reset-btn"', html_out)
+        self.assertIn("resetBoardThread", html_out)
+        self.assertIn("refreshBoardCards", html_out)
         self.assertIn("toggleDrawerFullscreen", html_out)
         self.assertIn("/api/threads/", html_out)
         self.assertIn("textContent", html_out)

@@ -36,8 +36,10 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   preserving `~/.config/formann/outer-host.env`.
 - **`server/bindings/board_chat.py`** — `BoardChatBinding` realizing
   `ChatBinding` with atomic per-thread history + `claude` `session_id`
-  persistence, injectable streaming CLI runner enforcing
-  `--disallowed-tools Edit,Write,NotebookEdit`, and zero tokens when idle.
+  persistence, non-blocking per-thread busy lock (`ThreadBusyError` -> HTTP
+  `409`), thread Reset, post-turn Board refresh callback, injectable streaming
+  CLI runner enforcing `--disallowed-tools Edit,Write,NotebookEdit`, and zero
+  tokens when idle.
 - **`server/bindings/mcp_skills.py`** — `McpSkillsBinding` realizing
   `serve_skills` (`io.modelcontextprotocol/skills`, SEP-2640: `skills/list` +
   `resources/read` progressive disclosure), `serve_stdio`, and

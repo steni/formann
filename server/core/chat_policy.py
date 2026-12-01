@@ -51,6 +51,10 @@ class InvalidThreadKeyError(ValueError):
     """Raised when a Board Thread key violates the strict allowlist."""
 
 
+class ThreadBusyError(RuntimeError):
+    """Raised when a Board Thread already has an active turn in flight."""
+
+
 def validate_thread_key(key: str) -> str:
     """Validate and return a canonical Board Thread key, rejecting malformed or traversal keys."""
     if not isinstance(key, str):

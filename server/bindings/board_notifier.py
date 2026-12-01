@@ -945,6 +945,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
       <div id="drawer-key" class="drawer-key">general</div>
     </div>
     <div class="drawer-controls">
+      <button type="button" class="btn small" id="drawer-reset-btn" onclick="resetBoardThread()">Reset</button>
       <button type="button" class="btn small" id="drawer-fullscreen-btn" aria-pressed="false" onclick="toggleDrawerFullscreen()">Expand</button>
       <button type="button" class="btn small" id="drawer-close-btn" onclick="closeBoardThread()">Close</button>
     </div>
@@ -1076,6 +1077,45 @@ function toggleDrawerFullscreen() {{
   btn.setAttribute('aria-pressed', isFull ? 'true' : 'false');
 }}
 
+async function resetBoardThread() {{
+  setDrawerStatus('');
+  try {{
+    const resp = await fetch('/api/threads/' + encodeURIComponent(activeThreadKey) + '/reset', {{
+      method: 'POST',
+    }});
+    const data = await resp.json();
+    if (resp.status === 409) {{
+      setDrawerStatus(data.error || 'Thread is currently busy');
+      return;
+    }}
+    if (!resp.ok) {{
+      setDrawerStatus(data.error || ('Failed to reset thread (' + resp.status + ')'));
+      return;
+    }}
+    renderThreadMessages(data.messages || []);
+    renderThreadChips(data.chips || []);
+  }} catch (err) {{
+    setDrawerStatus('Unable to reset thread: ' + String(err));
+  }}
+}}
+
+async function refreshBoardCards() {{
+  try {{
+    const resp = await fetch('/?t=' + Date.now(), {{ cache: 'no-store' }});
+    if (!resp.ok) return;
+    const htmlText = await resp.text();
+    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const newStats = doc.querySelector('.stats');
+    const curStats = document.querySelector('.stats');
+    if (newStats && curStats) curStats.replaceWith(newStats);
+    const newGrid = doc.querySelector('.grid');
+    const curGrid = document.querySelector('.grid');
+    if (newGrid && curGrid) curGrid.replaceWith(newGrid);
+  }} catch (_err) {{
+    // Best-effort in-place refresh; page meta-refresh still catches up
+  }}
+}}
+
 function submitBoardMessage(ev) {{
   ev.preventDefault();
   const input = document.getElementById('drawer-input');
@@ -1094,7 +1134,7 @@ async function sendBoardMessage(text) {{
   if (list.firstElementChild && list.firstElementChild.classList.contains('empty')) {{
     list.textContent = '';
   }}
-  appendMessageBubble('user', cleaned);
+  const userBubble = appendMessageBubble('user', cleaned);
   const assistantBubble = appendMessageBubble('assistant', '');
   const sendBtn = document.getElementById('drawer-send-btn');
   sendBtn.disabled = true;
@@ -1111,6 +1151,12 @@ async function sendBoardMessage(text) {{
         const errData = await resp.json();
         if (errData && errData.error) errMsg = errData.error;
       }} catch (_e) {{}}
+      if (resp.status === 409) {{
+        userBubble.remove();
+        assistantBubble.remove();
+        setDrawerStatus(errMsg);
+        return;
+      }}
       assistantBubble.className = 'msg error';
       assistantBubble.textContent = errMsg;
       setDrawerStatus(errMsg);
@@ -1139,6 +1185,8 @@ async function sendBoardMessage(text) {{
         if (evName === 'delta' && payload.text) {{
           assistantBubble.textContent += payload.text;
           list.scrollTop = list.scrollHeight;
+        }} else if (evName === 'done') {{
+          refreshBoardCards();
         }} else if (evName === 'error') {{
           assistantBubble.className = 'msg error';
           assistantBubble.textContent = payload.error || 'Stream error';
