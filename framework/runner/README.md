@@ -837,3 +837,24 @@ Docker-in-Docker) leave intermediate per-walk artifacts under
 of what was walked and observed lives in the issue's Implementation /
 Verification comments; the artifact is scratch the verifier reads during
 the walk.
+
+## Sandbox Proof Producer
+
+Inside the zero-credential Sandbox Runner, `proof.py` validates mandatory
+deterministic gates (conventions, tests, and review verdict) against
+`proof_schema.json` and emits three artifacts per completed issue:
+
+- `PROOF.json` — machine-readable proof contract consumed by the Outer Host.
+  Refuses `PROVEN` whenever any mandatory gate fails, and records any
+  remaining `[human]` criteria without blocking per-issue `done` transitions.
+- `PROOF_CARD.md` — concise 30-second Proof Card tailored to the change type
+  (3-line receipt, `Before → After` bug reproduction, ≤10-node Mermaid data
+  flow, UI screenshots, and 1-line Tier-2 risk bound).
+- `AUDIT_TRAIL.md` — collapsed forensic `<details>` trail keeping raw logs
+  and full review output secondary to the Proof Card.
+
+Run the Python unit suite alongside the `bats` suite:
+
+```sh
+python3 -m unittest discover -s framework/runner/tests -p 'test_*.py' -v
+```
