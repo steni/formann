@@ -15,6 +15,8 @@ import datetime as dt
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +27,7 @@ from server.bindings.board_notifier import (
     collect_runner_health_and_status,
     parse_hosts_spec,
     read_board_state_json,
+    render_active_runners_card_html,
 )
 from server.bindings.diagnosis import BoundedDiagnosisProvider
 from server.bindings.github_forge import GitHubForgeBinding, trust_config_from_env
@@ -140,6 +143,32 @@ def _make_fast_board_refresh(args: argparse.Namespace) -> Callable[[str], None]:
     return _refresh
 
 
+def _make_cached_runners_provider(
+    args: argparse.Namespace,
+    *,
+    ttl_seconds: float = 10.0,
+) -> Callable[[], str] | None:
+    hosts = parse_hosts_spec(args.hosts)
+    if not hosts:
+        return None
+    lock = threading.Lock()
+    cache: dict[str, object] = {"ts": 0.0, "html": ""}
+
+    def _provider() -> str:
+        now = time.monotonic()
+        with lock:
+            if now - float(cache["ts"]) < ttl_seconds and cache["html"]:
+                return str(cache["html"])
+        _, runners = collect_runner_health_and_status(hosts)
+        rendered = render_active_runners_card_html(runners, args.repo)
+        with lock:
+            cache["ts"] = time.monotonic()
+            cache["html"] = rendered
+        return rendered
+
+    return _provider
+
+
 def build_serve_components(
     args: argparse.Namespace,
     *,
@@ -178,12 +207,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "serve":
         safe_host, port, board_path, skills, chat = build_serve_components(args)
+        refresh_fn = _make_fast_board_refresh(args)
+        runners_provider = _make_cached_runners_provider(args)
         httpd = create_http_server(
             host=safe_host,
             port=port,
             board_path=board_path,
             skills_binding=skills,
             chat_binding=chat,
+            runners_provider=runners_provider,
+            board_refresh_fn=lambda: refresh_fn("manual"),
         )
         print(
             f"Formann Outer Host listening on http://{safe_host}:{port}/ (Board + /mcp + /api/threads)",

@@ -543,6 +543,21 @@ class TestBoardChatHttpAndDrawer(unittest.TestCase):
             self.assertIn("text/event-stream", ctype_ev)
             self.assertIn("event: connected", body_ev.decode("utf-8"))
 
+            # POST /api/board/refresh -> invokes on-demand Board refresh hook
+            refreshed = []
+            status_ref, _, body_ref = dispatch_http_request(
+                method="POST",
+                path="/api/board/refresh",
+                body=b"",
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=chat,
+                board_refresh_fn=lambda: refreshed.append(True),
+            )
+            self.assertEqual(status_ref, 200)
+            self.assertEqual(json.loads(body_ref.decode("utf-8")), {"ok": True})
+            self.assertEqual(refreshed, [True])
+
             # POST to invalid key -> HTTP 400
             status, _, _ = dispatch_http_request(
                 method="POST",

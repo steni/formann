@@ -22,7 +22,7 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, IO
+from typing import Any, Callable, IO
 from urllib.parse import unquote
 
 from server.core.chat_policy import InvalidThreadKeyError, ThreadBusyError
@@ -350,6 +350,7 @@ def dispatch_http_request(
     board_path: Path,
     skills_binding: McpSkillsBinding,
     chat_binding: ChatBinding | None = None,
+    board_refresh_fn: Callable[[], None] | None = None,
 ) -> tuple[int, str, bytes]:
     """Pure HTTP router for the Outer Host Board + MCP + Board Thread endpoints."""
     clean_path = path.split("?", 1)[0]
@@ -403,6 +404,18 @@ def dispatch_http_request(
             json.dumps(resp).encode("utf-8"),
         )
 
+    if method == "POST" and clean_path == "/api/board/refresh":
+        if board_refresh_fn is None:
+            return _json_response(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": "Board refresh is not configured"},
+            )
+        try:
+            board_refresh_fn()
+        except Exception as exc:
+            return _json_response(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+        return _json_response(HTTPStatus.OK, {"ok": True})
+
     if method == "POST":
         reset_key = _extract_thread_key_for_reset(clean_path)
         if reset_key is not None:
@@ -451,6 +464,9 @@ def create_http_server(
     board_path: Path,
     skills_binding: McpSkillsBinding,
     chat_binding: ChatBinding | None = None,
+    runners_provider: Callable[[], str] | None = None,
+    board_refresh_fn: Callable[[], None] | None = None,
+    runner_poll_seconds: float = 15.0,
 ) -> ThreadingHTTPServer:
     """Create a Tailscale/localhost-only HTTP server hosting the live Board, MCP, and Board Threads."""
     safe_host = validate_bind_host(host)
@@ -475,6 +491,8 @@ def create_http_server(
                 self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
                 last_mtime = _board_mtime_ns(board_path)
+                last_runners_html = ""
+                last_runner_poll = 0.0
                 try:
                     self.wfile.write(
                         f'event: connected\ndata: {{"mtime": {last_mtime}}}\n\n'.encode("utf-8")
@@ -482,6 +500,19 @@ def create_http_server(
                     self.wfile.flush()
                     ticks = 0
                     while True:
+                        now = time.monotonic()
+                        if runners_provider is not None and (now - last_runner_poll >= runner_poll_seconds):
+                            last_runner_poll = now
+                            try:
+                                cur_runners_html = runners_provider()
+                            except Exception:
+                                cur_runners_html = ""
+                            if cur_runners_html and cur_runners_html != last_runners_html:
+                                last_runners_html = cur_runners_html
+                                payload = json.dumps({"html": cur_runners_html}, ensure_ascii=False)
+                                self.wfile.write(f"event: runners_updated\ndata: {payload}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+
                         time.sleep(2.0)
                         ticks += 1
                         cur_mtime = _board_mtime_ns(board_path)
@@ -504,6 +535,7 @@ def create_http_server(
                 board_path=board_path,
                 skills_binding=skills_binding,
                 chat_binding=chat_binding,
+                board_refresh_fn=board_refresh_fn,
             )
             self._send_bytes(status, ctype, data)
 
@@ -556,6 +588,7 @@ def create_http_server(
                 board_path=board_path,
                 skills_binding=skills_binding,
                 chat_binding=chat_binding,
+                board_refresh_fn=board_refresh_fn,
             )
             self._send_bytes(status, ctype, data)
 

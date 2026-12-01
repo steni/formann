@@ -480,6 +480,58 @@ def _alert_thread_key(alert: HealthAlert) -> str:
     return "general"
 
 
+def render_active_runners_card_html(runners: Sequence[RunnerStatus], repo: str = "") -> str:
+    """Render the Active Runners HTML card with XSS escaping and canonical Chat triggers."""
+    if not runners:
+        return ""
+    runner_rows: list[str] = []
+    for r in runners:
+        if r.state == "working":
+            row_cls = "row"
+            pill_cls = "pill explore-pill"
+            pill_txt = f"Working · {r.elapsed_minutes}m" if r.elapsed_minutes is not None else "Working"
+            work_parts: list[str] = []
+            if r.feature:
+                work_parts.append(f"<strong>{_esc(r.feature)}</strong>")
+            if r.issue_ref:
+                if r.issue_ref.startswith("#") and r.issue_ref[1:].isdigit() and repo:
+                    issue_url = f"https://github.com/{repo}/issues/{r.issue_ref[1:]}"
+                    work_parts.append(f'<a href="{_esc(issue_url)}" target="_blank">{_esc(r.issue_ref)}</a>')
+                else:
+                    work_parts.append(f"<code>{_esc(r.issue_ref)}</code>")
+            if r.stage:
+                work_parts.append(f"({ _esc(r.stage) })")
+            summary = " · ".join(work_parts) if work_parts else "Active dispatch in progress"
+        elif r.state == "idle":
+            row_cls = "row"
+            pill_cls = "pill ok"
+            pill_txt = "Idle"
+            summary = _esc(r.detail or "Alive — watching queue")
+        elif r.state == "down":
+            row_cls = "row danger"
+            pill_cls = "pill danger"
+            pill_txt = "Down"
+            summary = _esc(r.detail or "Runner process not running")
+        else:
+            row_cls = "row warn"
+            pill_cls = "pill warn"
+            pill_txt = "Unreachable"
+            summary = _esc(r.detail or "Host unreachable")
+
+        runner_rows.append(
+            f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
+            f'<span class="sub">— {summary}</span></div>'
+            f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span>'
+            f'{_chat_trigger(f"runner:{r.host}", f"Runner {r.host}")}</div></li>'
+        )
+    return (
+        '<section class="card" id="active-runners-card">'
+        '<h2>Active Runners</h2>'
+        f'<ul class="list">{"".join(runner_rows)}</ul>'
+        '</section>'
+    )
+
+
 def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") -> str:
     """Render a calm, zero-dependency, self-contained, XSS-safe HTML Formann Board."""
     repo = board_state.repo
@@ -501,54 +553,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     diagnoses = board_state.diagnoses
 
     # Active Runners card (live status per configured host: Working / Idle / Down / Unreachable)
-    runners_card_html = ""
-    if runners:
-        runner_rows: list[str] = []
-        for r in runners:
-            if r.state == "working":
-                row_cls = "row"
-                pill_cls = "pill explore-pill"
-                pill_txt = f"Working · {r.elapsed_minutes}m" if r.elapsed_minutes is not None else "Working"
-                work_parts: list[str] = []
-                if r.feature:
-                    work_parts.append(f"<strong>{_esc(r.feature)}</strong>")
-                if r.issue_ref:
-                    if r.issue_ref.startswith("#") and r.issue_ref[1:].isdigit() and repo:
-                        issue_url = f"https://github.com/{repo}/issues/{r.issue_ref[1:]}"
-                        work_parts.append(f'<a href="{_esc(issue_url)}" target="_blank">{_esc(r.issue_ref)}</a>')
-                    else:
-                        work_parts.append(f"<code>{_esc(r.issue_ref)}</code>")
-                if r.stage:
-                    work_parts.append(f"({ _esc(r.stage) })")
-                summary = " · ".join(work_parts) if work_parts else "Active dispatch in progress"
-            elif r.state == "idle":
-                row_cls = "row"
-                pill_cls = "pill ok"
-                pill_txt = "Idle"
-                summary = _esc(r.detail or "Alive — watching queue")
-            elif r.state == "down":
-                row_cls = "row danger"
-                pill_cls = "pill danger"
-                pill_txt = "Down"
-                summary = _esc(r.detail or "Runner process not running")
-            else:
-                row_cls = "row warn"
-                pill_cls = "pill warn"
-                pill_txt = "Unreachable"
-                summary = _esc(r.detail or "Host unreachable")
-
-            runner_rows.append(
-                f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
-                f'<span class="sub">— {summary}</span></div>'
-                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span>'
-                f'{_chat_trigger(f"runner:{r.host}", f"Runner {r.host}")}</div></li>'
-            )
-        runners_card_html = (
-            '<section class="card">'
-            '<h2>Active Runners</h2>'
-            f'<ul class="list">{"".join(runner_rows)}</ul>'
-            '</section>'
-        )
+    runners_card_html = render_active_runners_card_html(runners, repo)
 
     # Slot 1: Security, Health & Returned to Human (+ bounded 1-shot diagnosis cards)
     if not errs and not sec and not returned and not diagnoses:
@@ -893,6 +898,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     <h1>Formann Supervisor Board</h1>
     <div class="header-right">
       <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Live updates</div>
+      <button type="button" class="btn" id="refresh-board-btn" onclick="triggerBoardRefresh(this)">Refresh</button>
       <button type="button" class="btn primary" id="ask-formann-btn" data-thread-key="general" onclick="openBoardThread('general', 'Ask Formann')">Ask Formann</button>
     </div>
   </header>
@@ -1126,10 +1132,42 @@ async function refreshBoardCards() {{
   }}
 }}
 
+function applyRunnersCardHtml(cardHtml) {{
+  if (!cardHtml) return;
+  const doc = new DOMParser().parseFromString(cardHtml, 'text/html');
+  const newCard = doc.getElementById('active-runners-card');
+  if (!newCard) return;
+  const curCard = document.getElementById('active-runners-card');
+  if (curCard) {{
+    curCard.replaceWith(newCard);
+    return;
+  }}
+  const grid = document.querySelector('.grid');
+  if (grid) grid.prepend(newCard);
+}}
+
+async function triggerBoardRefresh(btn) {{
+  const prev = btn ? btn.textContent : '';
+  if (btn) {{ btn.disabled = true; btn.textContent = 'Refreshing...'; }}
+  try {{
+    const resp = await fetch('/api/board/refresh', {{ method: 'POST' }});
+    if (resp.ok) await refreshBoardCards();
+  }} catch (_err) {{
+  }} finally {{
+    if (btn) {{ btn.disabled = false; btn.textContent = prev || 'Refresh'; }}
+  }}
+}}
+
 (function subscribeBoardUpdates() {{
   if (typeof EventSource !== 'undefined') {{
     const es = new EventSource('/api/board/events');
     es.addEventListener('board_updated', () => refreshBoardCards());
+    es.addEventListener('runners_updated', (ev) => {{
+      try {{
+        const payload = JSON.parse(ev.data || '{{}}');
+        if (payload.html) applyRunnersCardHtml(payload.html);
+      }} catch (_e) {{}}
+    }});
   }}
   setInterval(refreshBoardCards, 300000);
 }})();
