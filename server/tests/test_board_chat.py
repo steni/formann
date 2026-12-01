@@ -13,7 +13,11 @@ from unittest import mock
 
 from server import cli as outer_cli
 from server.bindings.board_chat import BoardChatBinding
-from server.bindings.board_notifier import render_board_html
+from server.bindings.board_notifier import (
+    read_board_state_json,
+    render_board_html,
+    write_board_state_json,
+)
 from server.bindings.mcp_skills import (
     McpSkillsBinding,
     create_http_server,
@@ -237,6 +241,8 @@ class TestBoardChatBinding(unittest.TestCase):
             self.assertIn("--disallowed-tools", cmd1)
             idx = cmd1.index("--disallowed-tools")
             self.assertEqual(cmd1[idx + 1], "Edit,Write,NotebookEdit")
+            self.assertIn("--allowed-tools", cmd1)
+            self.assertIn("Bash(gh *)", cmd1[cmd1.index("--allowed-tools") + 1])
             self.assertNotIn("--resume", cmd1)
 
             # Simulate restart with a fresh binding instance pointing at same threads_dir
@@ -650,6 +656,7 @@ class TestOuterHostCliAndDeploy(unittest.TestCase):
 
             env_patch = {
                 "FORMANN_REPO": "steni/formann",
+                "FORMANN_BOARD_PATH": str(tmp_path / "board.html"),
                 "FORMANN_CHAT_WORKDIR": str(workdir),
                 "FORMANN_THREADS_DIR": str(threads_dir),
                 "FORMANN_BIND_HOST": "100.107.99.65",
@@ -664,6 +671,30 @@ class TestOuterHostCliAndDeploy(unittest.TestCase):
                 self.assertEqual(chat.threads_dir, threads_dir.resolve())
                 self.assertEqual(chat.workdir, workdir.resolve())
                 self.assertIsNotNone(chat._on_turn_complete)
+
+                # Snapshot round-trip: board.json is picked up by serve's board_state_provider
+                board_snapshot = BoardState(
+                    generated_at="2026-12-01T13:29:00+00:00",
+                    repo="omumuas/omumu",
+                    runners=(RunnerStatus(host="smia", state="working", feature="skills-over-mcp", issue_ref="#2495"),),
+                    returned_to_human=(
+                        IssueRef(
+                            number=2447,
+                            title="Peter's result page",
+                            url="https://github.com/omumuas/omumu/issues/2447",
+                        ),
+                    ),
+                )
+                snap_path = args.board_path.with_suffix(".json")
+                write_board_state_json(board_snapshot, snap_path)
+                loaded = read_board_state_json(snap_path)
+                self.assertIsNotNone(loaded)
+                assert loaded is not None
+                self.assertEqual(len(loaded.returned_to_human), 1)
+                self.assertEqual(loaded.returned_to_human[0].number, 2447)
+                general_ctx = ChatPolicy.build_thread_context("general", loaded)
+                self.assertIn("#2447 Peter's result page", general_ctx.system_context)
+                self.assertIn("skills-over-mcp", general_ctx.system_context)
 
             # Strictly refuses 0.0.0.0 and public IPs
             for bad_host in ("0.0.0.0", "8.8.8.8", "192.168.1.10"):

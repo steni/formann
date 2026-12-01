@@ -24,6 +24,7 @@ from server.bindings.board_notifier import (
     BoardNotifierBinding,
     collect_runner_health_and_status,
     parse_hosts_spec,
+    read_board_state_json,
 )
 from server.bindings.diagnosis import BoundedDiagnosisProvider
 from server.bindings.github_forge import GitHubForgeBinding, trust_config_from_env
@@ -148,13 +149,21 @@ def build_serve_components(
     safe_host = validate_bind_host(args.host)
     skills = McpSkillsBinding(args.framework_root)
     refresh_hook = on_turn_complete if on_turn_complete is not None else _make_fast_board_refresh(args)
+    snapshot_path = args.board_path.with_suffix(".json")
+
+    def _load_board_state() -> BoardState:
+        loaded = read_board_state_json(snapshot_path)
+        if loaded is not None:
+            return loaded
+        return BoardState(
+            generated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+            repo=args.repo,
+        )
+
     chat = BoardChatBinding(
         threads_dir=args.threads_dir,
         workdir=args.chat_workdir,
-        board_state_provider=lambda: BoardState(
-            generated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
-            repo=args.repo,
-        ),
+        board_state_provider=_load_board_state,
         on_turn_complete=refresh_hook,
     )
     return safe_host, args.port, args.board_path, skills, chat

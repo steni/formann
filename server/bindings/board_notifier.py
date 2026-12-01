@@ -25,7 +25,15 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
 
-from server.core.verbs import AutoMergedReceipt, BoardState, HealthAlert, RunnerStatus
+from server.core.verbs import (
+    AutoMergedReceipt,
+    BoardState,
+    ClassifiedPr,
+    DiagnosisResult,
+    HealthAlert,
+    IssueRef,
+    RunnerStatus,
+)
 
 
 HOST_PROBE_SCRIPT = r"""
@@ -1231,6 +1239,233 @@ def write_board_html(board_state: BoardState, out_path: Path, *, tz_name: str = 
     return out_path
 
 
+def _serialize_issue(iss: IssueRef) -> dict[str, Any]:
+    return {
+        "number": iss.number,
+        "title": iss.title,
+        "url": iss.url,
+        "labels": list(iss.labels),
+        "updated_at": iss.updated_at,
+        "diagnosis": (
+            {
+                "run_id": iss.diagnosis.run_id,
+                "hypothesis": iss.diagnosis.hypothesis,
+                "next_step": iss.diagnosis.next_step,
+                "cached": iss.diagnosis.cached,
+            }
+            if iss.diagnosis is not None
+            else None
+        ),
+    }
+
+
+def _deserialize_issue(raw: dict[str, Any]) -> IssueRef:
+    d = raw.get("diagnosis")
+    diag = (
+        DiagnosisResult(
+            run_id=str(d.get("run_id") or ""),
+            hypothesis=str(d.get("hypothesis") or ""),
+            next_step=str(d.get("next_step") or ""),
+            cached=bool(d.get("cached", False)),
+        )
+        if isinstance(d, dict)
+        else None
+    )
+    return IssueRef(
+        number=int(raw["number"]),
+        title=str(raw.get("title") or ""),
+        url=str(raw.get("url") or ""),
+        labels=tuple(str(x) for x in (raw.get("labels") or [])),
+        updated_at=str(raw.get("updated_at") or ""),
+        diagnosis=diag,
+    )
+
+
+def write_board_state_json(board_state: BoardState, out_path: Path) -> Path:
+    """Atomically persist the structured BoardState JSON snapshot beside board.html."""
+    payload = {
+        "generated_at": board_state.generated_at,
+        "repo": board_state.repo,
+        "draft_count": board_state.draft_count,
+        "runners": [
+            {
+                "host": r.host,
+                "state": r.state,
+                "feature": r.feature,
+                "issue_ref": r.issue_ref,
+                "stage": r.stage,
+                "elapsed_minutes": r.elapsed_minutes,
+                "detail": r.detail,
+            }
+            for r in board_state.runners
+        ],
+        "watchdog_errors": [
+            {
+                "key": e.key,
+                "severity": e.severity,
+                "title": e.title,
+                "detail": e.detail,
+                "action": e.action,
+                "run_id": e.run_id,
+                "known_failure": e.known_failure,
+            }
+            for e in board_state.watchdog_errors
+        ],
+        "security_issues": [_serialize_issue(i) for i in board_state.security_issues],
+        "returned_to_human": [_serialize_issue(i) for i in board_state.returned_to_human],
+        "tier1_batch_ready": [
+            {
+                "number": p.number,
+                "title": p.title,
+                "url": p.url,
+                "tier": p.tier,
+                "reasons": list(p.reasons),
+                "anti_gaming_flags": list(p.anti_gaming_flags),
+                "is_draft": p.is_draft,
+            }
+            for p in board_state.tier1_batch_ready
+        ],
+        "tier2_human_eye": [
+            {
+                "number": p.number,
+                "title": p.title,
+                "url": p.url,
+                "tier": p.tier,
+                "reasons": list(p.reasons),
+                "anti_gaming_flags": list(p.anti_gaming_flags),
+                "is_draft": p.is_draft,
+            }
+            for p in board_state.tier2_human_eye
+        ],
+        "auto_merged_today": [
+            {
+                "number": r.number,
+                "title": r.title,
+                "url": r.url,
+                "merged_at": r.merged_at,
+            }
+            for r in board_state.auto_merged_today
+        ],
+        "triage_priority": [_serialize_issue(i) for i in board_state.triage_priority],
+        "triage_explore": [_serialize_issue(i) for i in board_state.triage_explore],
+        "diagnoses": [
+            {
+                "run_id": d.run_id,
+                "hypothesis": d.hypothesis,
+                "next_step": d.next_step,
+                "cached": d.cached,
+            }
+            for d in board_state.diagnoses
+        ],
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, out_path)
+    return out_path
+
+
+def read_board_state_json(snapshot_path: Path) -> BoardState | None:
+    """Load the latest structured BoardState JSON snapshot if present and valid."""
+    if not snapshot_path.is_file():
+        return None
+    try:
+        raw = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        return BoardState(
+            generated_at=str(raw.get("generated_at") or ""),
+            repo=str(raw.get("repo") or ""),
+            draft_count=int(raw.get("draft_count") or 0),
+            runners=tuple(
+                RunnerStatus(
+                    host=str(r.get("host") or ""),
+                    state=str(r.get("state") or "idle"),
+                    feature=str(r.get("feature") or ""),
+                    issue_ref=str(r.get("issue_ref") or ""),
+                    stage=str(r.get("stage") or ""),
+                    elapsed_minutes=r.get("elapsed_minutes"),
+                    detail=str(r.get("detail") or ""),
+                )
+                for r in (raw.get("runners") or [])
+                if isinstance(r, dict)
+            ),
+            watchdog_errors=tuple(
+                HealthAlert(
+                    key=str(e.get("key") or ""),
+                    severity=str(e.get("severity") or "warn"),
+                    title=str(e.get("title") or ""),
+                    detail=str(e.get("detail") or ""),
+                    action=str(e.get("action") or ""),
+                    run_id=str(e.get("run_id") or ""),
+                    known_failure=bool(e.get("known_failure", True)),
+                )
+                for e in (raw.get("watchdog_errors") or [])
+                if isinstance(e, dict)
+            ),
+            security_issues=tuple(
+                _deserialize_issue(i) for i in (raw.get("security_issues") or []) if isinstance(i, dict)
+            ),
+            returned_to_human=tuple(
+                _deserialize_issue(i) for i in (raw.get("returned_to_human") or []) if isinstance(i, dict)
+            ),
+            tier1_batch_ready=tuple(
+                ClassifiedPr(
+                    number=int(p["number"]),
+                    title=str(p.get("title") or ""),
+                    url=str(p.get("url") or ""),
+                    tier=str(p.get("tier") or ""),
+                    reasons=tuple(str(x) for x in (p.get("reasons") or [])),
+                    anti_gaming_flags=tuple(str(x) for x in (p.get("anti_gaming_flags") or [])),
+                    is_draft=bool(p.get("is_draft", False)),
+                )
+                for p in (raw.get("tier1_batch_ready") or [])
+                if isinstance(p, dict)
+            ),
+            tier2_human_eye=tuple(
+                ClassifiedPr(
+                    number=int(p["number"]),
+                    title=str(p.get("title") or ""),
+                    url=str(p.get("url") or ""),
+                    tier=str(p.get("tier") or ""),
+                    reasons=tuple(str(x) for x in (p.get("reasons") or [])),
+                    anti_gaming_flags=tuple(str(x) for x in (p.get("anti_gaming_flags") or [])),
+                    is_draft=bool(p.get("is_draft", False)),
+                )
+                for p in (raw.get("tier2_human_eye") or [])
+                if isinstance(p, dict)
+            ),
+            auto_merged_today=tuple(
+                AutoMergedReceipt(
+                    number=int(r["number"]),
+                    title=str(r.get("title") or ""),
+                    url=str(r.get("url") or ""),
+                    merged_at=str(r.get("merged_at") or ""),
+                )
+                for r in (raw.get("auto_merged_today") or [])
+                if isinstance(r, dict)
+            ),
+            triage_priority=tuple(
+                _deserialize_issue(i) for i in (raw.get("triage_priority") or []) if isinstance(i, dict)
+            ),
+            triage_explore=tuple(
+                _deserialize_issue(i) for i in (raw.get("triage_explore") or []) if isinstance(i, dict)
+            ),
+            diagnoses=tuple(
+                DiagnosisResult(
+                    run_id=str(d.get("run_id") or ""),
+                    hypothesis=str(d.get("hypothesis") or ""),
+                    next_step=str(d.get("next_step") or ""),
+                    cached=bool(d.get("cached", False)),
+                )
+                for d in (raw.get("diagnoses") or [])
+                if isinstance(d, dict)
+            ),
+        )
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
 SlackSender = Callable[[str], bool]
 
 
@@ -1325,6 +1560,7 @@ class BoardNotifierBinding:
         effective_board_state = replace(board_state, auto_merged_today=combined_receipts)
 
         written_path = write_board_html(effective_board_state, self.board_path, tz_name=self.tz_name)
+        write_board_state_json(effective_board_state, self.board_path.with_suffix(".json"))
 
         new_alerts, next_state = filter_new_alerts(
             alerts,

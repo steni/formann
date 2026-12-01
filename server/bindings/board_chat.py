@@ -18,7 +18,12 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from server.core.chat_policy import ChatPolicy, DISALLOWED_CHAT_TOOLS, ThreadBusyError
+from server.core.chat_policy import (
+    ALLOWED_CHAT_TOOLS,
+    ChatPolicy,
+    DISALLOWED_CHAT_TOOLS,
+    ThreadBusyError,
+)
 from server.core.verbs import (
     BoardState,
     BoardThread,
@@ -120,7 +125,12 @@ def _parse_stream_line(raw_line: str) -> tuple[str | None, list[ChatStreamEvent]
                 if btype == "text":
                     text = str(block.get("text") or "")
                     if text:
-                        events.append(ChatStreamEvent(event="delta", data={"text": text}))
+                        events.append(
+                            ChatStreamEvent(
+                                event="delta",
+                                data={"text": text, "block_boundary": True},
+                            )
+                        )
                 elif btype == "tool_use":
                     events.append(
                         ChatStreamEvent(
@@ -232,6 +242,8 @@ class BoardChatBinding:
             "--output-format",
             "stream-json",
             "--verbose",
+            "--allowed-tools",
+            ",".join(ALLOWED_CHAT_TOOLS),
             "--disallowed-tools",
             disallowed,
         ]
@@ -312,7 +324,16 @@ class BoardChatBinding:
                                 fallback_result_text = str(ev.data.get("text") or "")
                                 continue
                             if ev.event == "delta":
-                                reply_chunks.append(str(ev.data.get("text") or ""))
+                                chunk = str(ev.data.get("text") or "")
+                                if (
+                                    ev.data.get("block_boundary")
+                                    and reply_chunks
+                                    and not reply_chunks[-1].endswith(("\n", " "))
+                                    and not chunk.startswith(("\n", " "))
+                                ):
+                                    chunk = "\n\n" + chunk
+                                    ev = ChatStreamEvent(event="delta", data={"text": chunk})
+                                reply_chunks.append(chunk)
                             yield ev
                 except Exception as exc:
                     yield ChatStreamEvent(event="error", data={"error": str(exc)})

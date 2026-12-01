@@ -22,6 +22,22 @@ from server.core.verbs import (
 
 DISALLOWED_CHAT_TOOLS: tuple[str, ...] = ("Edit", "Write", "NotebookEdit")
 
+ALLOWED_CHAT_TOOLS: tuple[str, ...] = (
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(gh *)",
+    "Bash(git status*)",
+    "Bash(git log*)",
+    "Bash(git diff*)",
+    "Bash(git show*)",
+    "Bash(git branch*)",
+    "Bash(tail *)",
+    "Bash(head *)",
+    "Bash(ls *)",
+    "Bash(cat *)",
+)
+
 THREAD_KEY_RE = re.compile(
     r"^(general|issue:[1-9][0-9]*|pr:[1-9][0-9]*|runner:[A-Za-z0-9._-]+)$"
 )
@@ -85,6 +101,36 @@ def _summarize_board(board_state: BoardState | None) -> str:
         f"{len(board_state.tier2_human_eye)} Tier-2 PRs, "
         f"{len(board_state.triage_priority)} needs-triage."
     )
+    if board_state.runners:
+        lines.append("Active Runners:")
+        for r in board_state.runners:
+            extra = " ".join(p for p in (r.feature, r.issue_ref, r.stage) if p)
+            lines.append(f"  - {r.host}: {r.state}" + (f" ({extra})" if extra else f" — {r.detail}" if r.detail else ""))
+    if board_state.watchdog_errors:
+        lines.append("Health Alerts:")
+        for e in board_state.watchdog_errors:
+            lines.append(f"  - [{e.severity}] {e.title}: {e.detail}")
+    if board_state.returned_to_human:
+        lines.append("Returned to Human:")
+        for iss in board_state.returned_to_human:
+            lines.append(f"  - #{iss.number} {iss.title}")
+    if board_state.security_issues:
+        lines.append("Security HITL:")
+        for iss in board_state.security_issues:
+            lines.append(f"  - #{iss.number} {iss.title}")
+    if board_state.tier2_human_eye:
+        lines.append("Tier-2 PRs (Human Eye):")
+        for pr in board_state.tier2_human_eye:
+            reasons = f" [{', '.join(pr.reasons)}]" if pr.reasons else ""
+            lines.append(f"  - PR #{pr.number} {pr.title}{reasons}")
+    if board_state.tier1_batch_ready:
+        lines.append("Tier-1 PRs (Batch Merge Ready):")
+        for pr in board_state.tier1_batch_ready:
+            lines.append(f"  - PR #{pr.number} {pr.title}")
+    if board_state.triage_priority:
+        lines.append("Needs Triage:")
+        for iss in board_state.triage_priority:
+            lines.append(f"  - #{iss.number} {iss.title}")
     return "\n".join(lines)
 
 
