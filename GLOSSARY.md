@@ -147,6 +147,12 @@ _Avoid_: "rate-limited" (ambiguous — a transient 429 is transport-class; this 
 An agent-prompt (Skill) inside Formann that wires up a **Consumer**: creates the `.formann` indirection, asks for **Binding** choices, sets up symlinks, scaffolds the **Dockerfile**.
 _Avoid_: "setup script" (the prompt may delegate to scripts, but the installer is the prompt)
 
+### Outer Host
+
+**Board Thread**:
+A persistent, per-item interactive conversation attached to a card on the **Board** (`issue:<N>`, `pr:<N>`, `runner:<host>`, or `general`), hosted on the **Outer Host** and shared across devices/maintainers with a per-thread busy lock. A **Board Thread** may read the codebase, diffs, and logs, run Formann **Skills** (`/triage`, `/grill-with-docs`, `/to-prd`, `/to-issues`), update tracker state, and execute explicit maintainer-requested PR actions, but never edits, commits, or pushes code directly.
+_Avoid_: "chat tab", "web terminal", "coding session"
+
 ## Relationships
 
 - **Formann** ships **Framework content**.
