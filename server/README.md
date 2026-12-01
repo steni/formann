@@ -38,6 +38,12 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   `DiagnosisCache` implementing bounded 1-shot read-only diagnosis for unknown
   runner stops (0 LLM tokens on healthy/known failures, cached per `run_id`,
   graceful degradation).
+- **`server/core/proposals.py`** & **`server/bindings/beast_inbox.py`** —
+  Strict `BeastProposal` schema validator and `BeastInboxBinding` realizing
+  `ingest_proposal` (idempotency-key dedup, `max_proposals_per_run = 3`,
+  strictly `formann:status:needs-triage` only, never touching `framework/inbox.md`).
+- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve`, `mcp-stdio`,
+  `ingest`).
 
 ## Primary flow
 
