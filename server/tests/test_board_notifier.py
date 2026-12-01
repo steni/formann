@@ -190,10 +190,11 @@ class TestBoardNotifierBinding(unittest.TestCase):
         self.assertIn("Formann Supervisor Board", html_out)
         self.assertIn('http-equiv="refresh"', html_out)
         # All slots present
-        self.assertIn("[1] Security, Health &amp; Returned to Human", html_out)
+        self.assertIn("[1] Alerts, Security &amp; Returned to Human", html_out)
         self.assertIn("[2a] Tier 1 — Batch-Merge Ready", html_out)
         self.assertIn("[2b] Tier 2 — Human Eye Required", html_out)
         self.assertIn("[3] Spec / Triage Queue", html_out)
+        self.assertIn("fallbackCopy", html_out)
         # 1-click actions
         self.assertIn("gh pr merge 1383 --repo omumuas/omumu --squash", html_out)
         self.assertIn("/triage #201", html_out)

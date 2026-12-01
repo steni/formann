@@ -795,7 +795,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
   <section class="stats">
     <div class="stat {'danger' if (errs or sec or returned or diagnoses) else 'ok'}">
       <div class="num">{len(errs) + len(sec) + len(returned)}</div>
-      <div class="lbl">Health &amp; Returned</div>
+      <div class="lbl">Alerts &amp; Returned</div>
     </div>
     <div class="stat ok">
       <div class="num">{len(t1)}</div>
@@ -815,7 +815,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     {runners_card_html}
 
     <section class="card">
-      <h2>[1] Security, Health &amp; Returned to Human (Tier 2)</h2>
+      <h2>[1] Alerts, Security &amp; Returned to Human (Tier 2)</h2>
       {slot1_html}
     </section>
 
@@ -841,11 +841,26 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
 <script>
 function copyText(id, btn) {{
   const text = document.getElementById(id).textContent;
-  navigator.clipboard.writeText(text).then(() => {{
+  const flash = () => {{
     const prev = btn.textContent;
     btn.textContent = 'Copied!';
     setTimeout(() => btn.textContent = prev, 1500);
-  }});
+  }};
+  if (navigator.clipboard && window.isSecureContext) {{
+    navigator.clipboard.writeText(text).then(flash).catch(() => fallbackCopy(text, flash));
+  }} else {{
+    fallbackCopy(text, flash);
+  }}
+}}
+function fallbackCopy(text, onDone) {{
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  try {{ document.execCommand('copy'); onDone(); }} finally {{ document.body.removeChild(ta); }}
 }}
 </script>
 </body>
