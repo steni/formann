@@ -398,14 +398,14 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         items: list[str] = []
         for e in errs:
             items.append(
-                f'<li class="row danger"><div><strong>{_esc(e.title)}</strong>'
+                f'<li class="row danger"><div class="row-main"><strong>{_esc(e.title)}</strong>'
                 f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div></li>'
             )
         for diag in diagnoses:
             items.append(
-                f'<li class="row warn"><div><strong>Returned to Human — Diagnosis ({_esc(diag.run_id)})</strong>'
+                f'<li class="row warn"><div class="row-main"><strong>Returned to Human — Diagnosis ({_esc(diag.run_id)})</strong>'
                 f'<div class="sub">{_esc(diag.hypothesis)} → <em>{_esc(diag.next_step)}</em></div></div>'
-                f'<span class="pill warn">1-shot diagnosis</span></li>'
+                f'<div class="pills"><span class="pill warn">1-shot diagnosis</span></div></li>'
             )
         for iss in returned:
             diag_html = ""
@@ -415,14 +415,15 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
                     f'→ <em>{_esc(iss.diagnosis.next_step)}</em></div>'
                 )
             items.append(
-                f'<li class="row warn"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'<li class="row warn"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'<strong>{_esc(iss.title)}</strong>{diag_html}</div>'
-                f'<span class="pill warn">Returned to Human</span></li>'
+                f'<div class="pills"><span class="pill warn">Returned to Human</span></div></li>'
             )
         for iss in sec:
             items.append(
-                f'<li class="row warn"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
-                f'<strong>{_esc(iss.title)}</strong></div><span class="pill warn">Security HITL</span></li>'
+                f'<li class="row danger"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'<strong>{_esc(iss.title)}</strong></div>'
+                f'<div class="pills"><span class="pill danger">Security HITL</span></div></li>'
             )
         slot1_html = f'<ul class="list">{"".join(items)}</ul>'
 
@@ -434,21 +435,21 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             f"gh pr merge {p.number} --repo {repo} --squash" for p in t1
         )
         t1_rows = "".join(
-            f'<li class="row"><div><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
-            f'{_esc(p.title)}</div><span class="pill ok">Proven · Tier 1</span></li>'
+            f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
+            f'{_esc(p.title)}</div><div class="pills"><span class="pill ok">Proven · Tier 1</span></div></li>'
             for p in t1
         )
         t1_html = (
             f'<ul class="list">{t1_rows}</ul>'
             f'<div class="cmd-box"><code id="batch-cmd">{_esc(batch_cmd)}</code>'
-            f'<button class="btn" onclick="copyText(\'batch-cmd\', this)">Copy batch merge</button></div>'
+            f'<button class="btn primary" onclick="copyText(\'batch-cmd\', this)">Copy batch merge</button></div>'
         )
 
     auto_merged_html = ""
     if auto_merged:
         am_rows = "".join(
-            f'<li class="row"><div><a href="{_esc(r.url)}" target="_blank">#{r.number}</a> '
-            f'{_esc(r.title)}</div><span class="pill ok">Auto-merged</span></li>'
+            f'<li class="row"><div class="row-main"><a href="{_esc(r.url)}" target="_blank">#{r.number}</a> '
+            f'{_esc(r.title)}</div><div class="pills"><span class="pill ok">Auto-merged</span></div></li>'
             for r in auto_merged
         )
         auto_merged_html = (
@@ -468,8 +469,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
                 f'<span class="pill warn">{_esc(r)}</span>' for r in p.reasons[:4]
             )
             t2_rows.append(
-                f'<li class="row"><div><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
-                f'{_esc(p.title)} · <a href="{_esc(p.url)}" target="_blank">Proof Card</a></div>'
+                f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
+                f'<strong>{_esc(p.title)}</strong> · <a href="{_esc(p.url)}" target="_blank">Proof Card</a></div>'
                 f'<div class="pills">{badges}</div></li>'
             )
         t2_html = f'<ul class="list">{"".join(t2_rows)}</ul>'
@@ -489,7 +490,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             triage_cmd = f"/triage #{iss.number}"
             cid = f"triage-cmd-{idx}"
             prio_rows.append(
-                f'<li class="row"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'<li class="row"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'{_esc(iss.title)}</div>'
                 f'<div class="actions"><code id="{cid}" class="hidden">{_esc(triage_cmd)}</code>'
                 f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button></div></li>'
@@ -502,7 +503,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         expl_cmd = f"/triage #{e0.number}"
         expl_html = (
             '<div class="explore">'
-            f'<div><span class="pill explore-pill">EXPLORE (optional)</span> '
+            f'<div class="row-main"><span class="pill explore-pill">EXPLORE (optional)</span> '
             f'<a href="{_esc(e0.url)}" target="_blank">#{e0.number}</a> {_esc(e0.title)}</div>'
             f'<code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
             '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button>'
@@ -516,75 +517,140 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="300">
 <title>Formann Supervisor Board — {_esc(repo)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Raleway:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {{
-    --bg: #0d1117; --card: #161b22; --border: #30363d;
-    --text: #e6edf3; --muted: #8b949e; --link: #58a6ff;
-    --ok: #238636; --ok-bg: rgba(35,134,54,.16);
-    --warn: #d29922; --warn-bg: rgba(210,153,34,.16);
-    --danger: #f85149; --danger-bg: rgba(248,81,73,.16);
-    --explore: #a371f7; --explore-bg: rgba(163,113,247,.16);
+    /* Omumu default Brand tokens (V3.95__brand.sql + SemanticColors.java) */
+    --brand-primary: #215fa6;
+    --brand-primary-hover: #194b86;
+    --brand-primary-container: #e4eefb;
+    --brand-on-primary-container: #123a6b;
+    --brand-accent: #9c432c;
+    --brand-font-family: "Raleway", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --brand-shape-small: 6px;
+    --brand-shape-medium: 12px;
+    --brand-shape-large: 16px;
+    --brand-shape-full: 9999px;
+
+    --surface: #f8f9fc;
+    --surface-card: #ffffff;
+    --surface-subtle: #f1f4f9;
+    --outline: #d6dde8;
+    --on-surface: #1a1c1e;
+    --on-surface-muted: #5b6472;
+
+    --ok: #198754;
+    --ok-bg: #d4edda;
+    --ok-text: #155724;
+    --warn: #856404;
+    --warn-bg: #fff3cd;
+    --warn-border: #f0d78c;
+    --danger: #ba1a1a;
+    --danger-bg: #ffdad6;
+    --danger-text: #410002;
+    --danger-border: #f1b4ae;
   }}
   * {{ box-sizing: border-box; }}
   body {{
-    margin: 0; padding: 24px; background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0; padding: 28px 20px; background: var(--surface); color: var(--on-surface);
+    font-family: var(--brand-font-family);
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }}
-  .wrap {{ max-width: 1080px; margin: 0 auto; }}
+  .wrap {{ max-width: 1080px; margin: 0 auto; width: 100%; }}
   header {{
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
-    gap: 12px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 14px;
+    gap: 12px; margin-bottom: 22px; border-bottom: 1px solid var(--outline); padding-bottom: 14px;
   }}
-  h1 {{ margin: 0; font-size: 1.4rem; }}
-  .meta {{ color: var(--muted); font-size: 0.9rem; }}
+  h1 {{
+    margin: 0; font-size: 1.55rem; font-weight: 700; letter-spacing: -0.015em;
+    color: var(--brand-primary);
+  }}
+  .meta {{ color: var(--on-surface-muted); font-size: 0.9rem; font-weight: 500; }}
   .stats {{
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 12px; margin-bottom: 20px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 14px; margin-bottom: 22px;
   }}
-  .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; }}
-  .stat .num {{ font-size: 1.6rem; font-weight: 700; }}
-  .stat .lbl {{ color: var(--muted); font-size: 0.82rem; text-transform: uppercase; }}
-  .stat.ok .num {{ color: #3fb950; }}
-  .stat.warn .num {{ color: #e3b341; }}
+  .stat {{
+    background: var(--surface-card); border: 1px solid var(--outline);
+    border-radius: var(--brand-shape-medium); padding: 14px 18px;
+    box-shadow: 0 1px 2px rgba(26, 28, 30, 0.04);
+  }}
+  .stat .num {{ font-size: 1.75rem; font-weight: 700; line-height: 1.2; color: var(--brand-primary); }}
+  .stat .lbl {{ color: var(--on-surface-muted); font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }}
+  .stat.ok .num {{ color: var(--ok); }}
+  .stat.warn .num {{ color: var(--brand-accent); }}
   .stat.danger .num {{ color: var(--danger); }}
-  .grid {{ display: grid; grid-template-columns: 1fr; gap: 16px; }}
-  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }}
-  .card h2 {{ margin: 0 0 12px; font-size: 1.05rem; }}
-  .card h3 {{ margin: 14px 0 8px; font-size: 0.92rem; color: #3fb950; }}
+  .grid {{ display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }}
+  .card {{
+    background: var(--surface-card); border: 1px solid var(--outline);
+    border-radius: var(--brand-shape-large); padding: 20px 22px;
+    box-shadow: 0 1px 3px rgba(26, 28, 30, 0.05);
+    min-width: 0; overflow: hidden;
+  }}
+  .card h2 {{
+    margin: 0 0 14px; font-size: 1.05rem; font-weight: 700; color: var(--on-surface);
+  }}
+  .card h3 {{ margin: 16px 0 8px; font-size: 0.92rem; font-weight: 700; color: var(--ok-text); }}
   .list {{ list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }}
   .row {{
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-    gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-    background: rgba(255,255,255,.02);
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
+    gap: 8px 16px; padding: 11px 14px; border: 1px solid var(--outline);
+    border-radius: var(--brand-shape-medium); background: var(--surface-subtle);
+    min-width: 0;
   }}
-  .row.danger {{ border-color: rgba(248,81,73,.45); background: var(--danger-bg); }}
-  .row.warn {{ border-color: rgba(210,153,34,.45); background: var(--warn-bg); }}
-  a {{ color: var(--link); text-decoration: none; font-weight: 600; }}
-  a:hover {{ text-decoration: underline; }}
-  .sub {{ color: var(--muted); font-size: 0.86rem; margin-top: 2px; }}
-  .pills {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-  .pill {{ font-size: 0.76rem; padding: 3px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }}
-  .pill.ok {{ background: var(--ok-bg); color: #3fb950; border: 1px solid rgba(63,185,80,.35); }}
-  .pill.warn {{ background: var(--warn-bg); color: #e3b341; border: 1px solid rgba(227,179,65,.35); }}
-  .pill.explore-pill {{ background: var(--explore-bg); color: #d2a8ff; border: 1px solid rgba(163,113,247,.4); }}
-  .empty {{ color: var(--muted); font-size: 0.92rem; padding: 6px 2px; }}
-  .empty.ok {{ color: #3fb950; }}
+  .row-main {{
+    flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+  }}
+  .row.danger {{ border-color: var(--danger-border); background: #fff5f4; }}
+  .row.warn {{ border-color: var(--warn-border); background: #fffdf5; }}
+  a {{ color: var(--brand-primary); text-decoration: none; font-weight: 700; }}
+  a:hover {{ color: var(--brand-primary-hover); text-decoration: underline; }}
+  .sub {{ color: var(--on-surface-muted); font-size: 0.86rem; margin-top: 3px; }}
+  .pills {{
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    justify-content: flex-end; max-width: 100%;
+  }}
+  .pill {{
+    font-size: 0.76rem; padding: 3px 10px; border-radius: var(--brand-shape-full);
+    font-weight: 600; line-height: 1.35;
+    white-space: normal; overflow-wrap: anywhere; max-width: 100%;
+  }}
+  .pill.ok {{ background: var(--ok-bg); color: var(--ok-text); border: 1px solid rgba(25, 135, 84, 0.25); }}
+  .pill.warn {{ background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }}
+  .pill.danger {{ background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }}
+  .pill.explore-pill {{ background: var(--brand-primary-container); color: var(--brand-on-primary-container); border: 1px solid rgba(33, 95, 166, 0.25); }}
+  .empty {{ color: var(--on-surface-muted); font-size: 0.92rem; padding: 4px 2px; }}
+  .empty.ok {{ color: var(--ok-text); font-weight: 500; }}
   .cmd-box {{
     margin-top: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-    background: #0b0f14; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    background: var(--surface-subtle); border: 1px solid var(--outline);
+    border-radius: var(--brand-shape-medium); padding: 10px 12px; max-width: 100%;
   }}
-  .cmd-box code {{ flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; color: #c9d1d9; overflow-x: auto; white-space: nowrap; }}
-  .btn {{ background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }}
-  .btn:hover {{ background: #30363d; }}
+  .cmd-box code {{
+    flex: 1 1 240px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.82rem; color: var(--on-surface); overflow-x: auto; white-space: nowrap;
+  }}
+  .actions {{ flex-shrink: 0; }}
+  .btn {{
+    background: var(--surface-card); color: var(--brand-primary);
+    border: 1px solid var(--brand-primary); border-radius: var(--brand-shape-small);
+    padding: 6px 12px; font-family: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+  }}
+  .btn:hover {{ background: var(--brand-primary-container); }}
+  .btn.primary {{ background: var(--brand-primary); color: #ffffff; }}
+  .btn.primary:hover {{ background: var(--brand-primary-hover); }}
   .btn.small {{ padding: 4px 10px; font-size: 0.78rem; }}
   .hidden {{ display: none; }}
   .explore {{
-    margin-top: 12px; padding: 10px 12px; border: 1px dashed rgba(163,113,247,.5);
-    border-radius: 8px; display: flex; flex-wrap: wrap; justify-content: space-between;
-    align-items: center; gap: 10px; background: rgba(163,113,247,.06);
+    margin-top: 12px; padding: 11px 14px; border: 1px dashed rgba(33, 95, 166, 0.45);
+    border-radius: var(--brand-shape-medium); display: flex; flex-wrap: wrap;
+    justify-content: space-between; align-items: center; gap: 10px;
+    background: var(--brand-primary-container);
   }}
-  .footnote {{ margin-top: 10px; color: var(--muted); font-size: 0.84rem; }}
+  .footnote {{ margin-top: 10px; color: var(--on-surface-muted); font-size: 0.84rem; }}
 </style>
 </head>
 <body>

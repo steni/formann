@@ -147,6 +147,11 @@ class TestBoardNotifierBinding(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
         self.assertNotIn("<img src=x onerror=alert(1)>", html_out)
         self.assertIn("Draft/WIP PRs hidden from mandatory review: 2", html_out)
+        # Omumu default light theme + responsive non-overflow grid
+        self.assertIn("#215fa6", html_out)
+        self.assertIn("#9c432c", html_out)
+        self.assertIn("Raleway", html_out)
+        self.assertIn("minmax(0, 1fr)", html_out)
 
     def test_alert_deduplication_cooldown_and_pruning(self) -> None:
         alert = HealthAlert(
