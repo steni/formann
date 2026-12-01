@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, field
-from typing import Any, Protocol, Sequence, runtime_checkable
+from typing import Any, Iterator, Protocol, Sequence, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -145,6 +145,45 @@ class SkillDocument:
     text: str
 
 
+@dataclass(frozen=True)
+class QuickActionChip:
+    label: str
+    prompt: str
+
+
+@dataclass(frozen=True)
+class ThreadContext:
+    key: str
+    title: str
+    system_context: str
+    chips: tuple[QuickActionChip, ...] = ()
+    disallowed_tools: tuple[str, ...] = ("Edit", "Write", "NotebookEdit")
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    role: str  # "user" | "assistant" | "system"
+    text: str
+    timestamp: str = ""
+
+
+@dataclass(frozen=True)
+class BoardThread:
+    key: str
+    title: str = ""
+    session_id: str = ""
+    messages: tuple[ChatMessage, ...] = ()
+    chips: tuple[QuickActionChip, ...] = ()
+    busy: bool = False
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class ChatStreamEvent:
+    event: str  # "delta" | "tool" | "done" | "error" | "status"
+    data: dict[str, Any] = field(default_factory=dict)
+
+
 @runtime_checkable
 class ForgeBinding(Protocol):
     """Concrete forge realizing `publish_proof`, `merge_work`, and PR/issue queries."""
@@ -219,6 +258,17 @@ class DiagnosticProvider(Protocol):
     def diagnose_unknown_stop(self, run_id: str, log_tail: str) -> DiagnosisResult | None: ...
 
 
+@runtime_checkable
+class ChatBinding(Protocol):
+    """Concrete Board Thread chat binding realizing interactive read-only threads."""
+
+    def get_thread(self, key: str) -> BoardThread: ...
+
+    def send_message(self, key: str, text: str) -> Iterator[ChatStreamEvent]: ...
+
+    def reset_thread(self, key: str) -> None: ...
+
+
 @dataclass
 class OuterHostBindings:
     """Bundle of swappable Bindings injected into HostOrchestrator."""
@@ -228,5 +278,6 @@ class OuterHostBindings:
     proposal_inbox: ProposalInboxBinding | None = None
     skills: SkillsBinding | None = None
     diagnostics: DiagnosticProvider | None = None
+    chat: ChatBinding | None = None
     repo: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
