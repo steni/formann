@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
 
-from server.core.verbs import AutoMergedReceipt, BoardState, HealthAlert
+from server.core.verbs import AutoMergedReceipt, BoardState, HealthAlert, RunnerStatus
 
 
 HOST_PROBE_SCRIPT = r"""
@@ -67,6 +67,24 @@ if pgrep -f 'claude' >/dev/null 2>&1; then
     age=$(( NOW - mtime ))
     echo "INFLIGHT_FILE=$newest"
     echo "INFLIGHT_AGE=$age"
+  fi
+fi
+
+# Active dispatch detection (who is working on what right now)
+if [ -f "$STATE_DIR/dispatch.cid" ] && pgrep -f 'docker run.*dispatch\.cid' >/dev/null 2>&1; then
+  echo "ACTIVE_DISPATCH=1"
+  cid_mtime="$(stat -c %Y "$STATE_DIR/dispatch.cid" 2>/dev/null || stat -f %m "$STATE_DIR/dispatch.cid" 2>/dev/null || echo "$NOW")"
+  echo "ACTIVE_ELAPSED=$(( NOW - cid_mtime ))"
+  if [ -f "$STATE_DIR/service.log" ]; then
+    feat="$(grep -E 'runner: claimed [^ ]+ on ' "$STATE_DIR/service.log" 2>/dev/null | tail -1 | sed -E 's/.*runner: claimed ([^ ]+) on .*/\1/')"
+    [ -n "$feat" ] && echo "ACTIVE_FEATURE=$feat"
+    start_line="$(grep -E '\] [^ ]+ [^ ]+ → starting' "$STATE_DIR/service.log" 2>/dev/null | tail -1)"
+    if [ -n "$start_line" ]; then
+      iss="$(printf '%s\n' "$start_line" | sed -E 's/.*\] ([^ ]+) ([^ ]+) → starting.*/\1/')"
+      stg="$(printf '%s\n' "$start_line" | sed -E 's/.*\] ([^ ]+) ([^ ]+) → starting.*/\2/')"
+      [ -n "$iss" ] && echo "ACTIVE_ISSUE=$iss"
+      [ -n "$stg" ] && echo "ACTIVE_STAGE=$stg"
+    fi
   fi
 fi
 
@@ -143,41 +161,46 @@ def default_probe_runner(host: RunnerHostSpec, stall_secs: int) -> tuple[int, st
         return 127, "", str(exc)
 
 
-def collect_runner_health(
+def collect_runner_health_and_status(
     hosts: Sequence[RunnerHostSpec],
     *,
     stall_minutes: int = 25,
     probe_runner: ProbeRunner = default_probe_runner,
-) -> list[HealthAlert]:
-    """Deterministic runner health probe (zero LLM calls)."""
+) -> tuple[list[HealthAlert], list[RunnerStatus]]:
+    """Deterministic runner health & live-activity probe (zero LLM calls)."""
     alerts: list[HealthAlert] = []
+    runners: list[RunnerStatus] = []
     stall_secs = stall_minutes * 60
 
     for host in hosts:
         rc, stdout, stderr = probe_runner(host, stall_secs)
         if rc == 124:
+            detail = stderr or f"Timed out connecting to {host.ssh_target}"
             alerts.append(
                 HealthAlert(
                     key=f"host:unreachable:{host.label}",
                     severity="warn",
                     title=f"Runner host `{host.label}` unreachable (SSH timeout)",
-                    detail=stderr or f"Timed out connecting to {host.ssh_target}",
+                    detail=detail,
                     action="Check Tailscale or host power.",
                     known_failure=True,
                 )
             )
+            runners.append(RunnerStatus(host=host.label, state="unreachable", detail="SSH timeout"))
             continue
         if rc != 0:
+            detail = (stderr.strip() or f"exit {rc}")[:200]
             alerts.append(
                 HealthAlert(
                     key=f"host:unreachable:{host.label}",
                     severity="warn",
                     title=f"Runner host `{host.label}` probe failed",
-                    detail=(stderr.strip() or f"exit {rc}")[:200],
+                    detail=detail,
                     action=f"Check SSH access to `{host.ssh_target}`.",
                     known_failure=True,
                 )
             )
+            runners.append(RunnerStatus(host=host.label, state="unreachable", detail=detail))
             continue
 
         alive = False
@@ -187,6 +210,11 @@ def collect_runner_health(
         inflight_age = 0
         fail_counts: dict[str, list[str]] = {}
         unknown_stops: list[tuple[str, str, str]] = []
+        active_dispatch = False
+        active_feature = ""
+        active_issue = ""
+        active_stage = ""
+        active_elapsed: int | None = None
 
         for line in stdout.splitlines():
             if line == "ALIVE=1":
@@ -214,6 +242,19 @@ def collect_runner_health(
                     detail = parts[1]
                     log_tail = parts[2] if len(parts) == 3 else ""
                     unknown_stops.append((rid, detail, log_tail))
+            elif line == "ACTIVE_DISPATCH=1":
+                active_dispatch = True
+            elif line.startswith("ACTIVE_FEATURE="):
+                active_feature = line.split("=", 1)[1].strip()
+            elif line.startswith("ACTIVE_ISSUE="):
+                active_issue = line.split("=", 1)[1].strip()
+            elif line.startswith("ACTIVE_STAGE="):
+                active_stage = line.split("=", 1)[1].strip()
+            elif line.startswith("ACTIVE_ELAPSED="):
+                try:
+                    active_elapsed = max(0, int(line.split("=", 1)[1]) // 60)
+                except ValueError:
+                    active_elapsed = None
 
         if not alive:
             alerts.append(
@@ -224,6 +265,32 @@ def collect_runner_health(
                     detail="`run-the-queue` is not running.",
                     action=f"Restart runner on `{host.label}`.",
                     known_failure=True,
+                )
+            )
+            runners.append(
+                RunnerStatus(
+                    host=host.label,
+                    state="down",
+                    detail="`run-the-queue` is not running",
+                )
+            )
+        elif active_dispatch:
+            runners.append(
+                RunnerStatus(
+                    host=host.label,
+                    state="working",
+                    feature=active_feature,
+                    issue_ref=active_issue,
+                    stage=active_stage,
+                    elapsed_minutes=active_elapsed,
+                )
+            )
+        else:
+            runners.append(
+                RunnerStatus(
+                    host=host.label,
+                    state="idle",
+                    detail="Alive — watching queue",
                 )
             )
 
@@ -282,6 +349,21 @@ def collect_runner_health(
                 )
             )
 
+    return alerts, runners
+
+
+def collect_runner_health(
+    hosts: Sequence[RunnerHostSpec],
+    *,
+    stall_minutes: int = 25,
+    probe_runner: ProbeRunner = default_probe_runner,
+) -> list[HealthAlert]:
+    """Deterministic runner health probe (zero LLM calls)."""
+    alerts, _ = collect_runner_health_and_status(
+        hosts,
+        stall_minutes=stall_minutes,
+        probe_runner=probe_runner,
+    )
     return alerts
 
 
@@ -381,6 +463,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     except Exception:
         updated_str = board_state.generated_at
 
+    runners = board_state.runners
     errs = board_state.watchdog_errors
     sec = board_state.security_issues
     returned = board_state.returned_to_human
@@ -390,6 +473,55 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     prio = board_state.triage_priority
     expl = board_state.triage_explore
     diagnoses = board_state.diagnoses
+
+    # Active Runners card (live status per configured host: Working / Idle / Down / Unreachable)
+    runners_card_html = ""
+    if runners:
+        runner_rows: list[str] = []
+        for r in runners:
+            if r.state == "working":
+                row_cls = "row"
+                pill_cls = "pill explore-pill"
+                pill_txt = f"Working · {r.elapsed_minutes}m" if r.elapsed_minutes is not None else "Working"
+                work_parts: list[str] = []
+                if r.feature:
+                    work_parts.append(f"<strong>{_esc(r.feature)}</strong>")
+                if r.issue_ref:
+                    if r.issue_ref.startswith("#") and r.issue_ref[1:].isdigit() and repo:
+                        issue_url = f"https://github.com/{repo}/issues/{r.issue_ref[1:]}"
+                        work_parts.append(f'<a href="{_esc(issue_url)}" target="_blank">{_esc(r.issue_ref)}</a>')
+                    else:
+                        work_parts.append(f"<code>{_esc(r.issue_ref)}</code>")
+                if r.stage:
+                    work_parts.append(f"({ _esc(r.stage) })")
+                summary = " · ".join(work_parts) if work_parts else "Active dispatch in progress"
+            elif r.state == "idle":
+                row_cls = "row"
+                pill_cls = "pill ok"
+                pill_txt = "Idle"
+                summary = _esc(r.detail or "Alive — watching queue")
+            elif r.state == "down":
+                row_cls = "row danger"
+                pill_cls = "pill danger"
+                pill_txt = "Down"
+                summary = _esc(r.detail or "Runner process not running")
+            else:
+                row_cls = "row warn"
+                pill_cls = "pill warn"
+                pill_txt = "Unreachable"
+                summary = _esc(r.detail or "Host unreachable")
+
+            runner_rows.append(
+                f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
+                f'<span class="sub">— {summary}</span></div>'
+                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span></div></li>'
+            )
+        runners_card_html = (
+            '<section class="card">'
+            '<h2>Active Runners</h2>'
+            f'<ul class="list">{"".join(runner_rows)}</ul>'
+            '</section>'
+        )
 
     # Slot 1: Security, Health & Returned to Human (+ bounded 1-shot diagnosis cards)
     if not errs and not sec and not returned and not diagnoses:
@@ -680,6 +812,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
   </section>
 
   <div class="grid">
+    {runners_card_html}
+
     <section class="card">
       <h2>[1] Security, Health &amp; Returned to Human (Tier 2)</h2>
       {slot1_html}

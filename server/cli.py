@@ -20,7 +20,7 @@ from pathlib import Path
 from server.bindings.beast_inbox import BeastInboxBinding
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
-    collect_runner_health,
+    collect_runner_health_and_status,
     parse_hosts_spec,
 )
 from server.bindings.diagnosis import BoundedDiagnosisProvider
@@ -137,8 +137,16 @@ def main(argv: list[str] | None = None) -> int:
             ),
             trust_config=trust_config_from_env(),
         )
-        alerts = collect_runner_health(parse_hosts_spec(args.hosts)) if args.hosts else []
-        out = orch.run_tick(alerts=alerts, now_utc=dt.datetime.now(dt.timezone.utc))
+        alerts, runners = (
+            collect_runner_health_and_status(parse_hosts_spec(args.hosts))
+            if args.hosts
+            else ([], [])
+        )
+        out = orch.run_tick(
+            alerts=alerts,
+            runners=runners,
+            now_utc=dt.datetime.now(dt.timezone.utc),
+        )
         print(json.dumps(out.surface_result, indent=2))
         return 0
 

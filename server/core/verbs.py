@@ -96,9 +96,21 @@ class AutoMergedReceipt:
 
 
 @dataclass(frozen=True)
+class RunnerStatus:
+    host: str
+    state: str  # "working" | "idle" | "down" | "unreachable"
+    feature: str = ""
+    issue_ref: str = ""
+    stage: str = ""
+    elapsed_minutes: int | None = None
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class BoardState:
     generated_at: str
     repo: str
+    runners: tuple[RunnerStatus, ...] = ()
     watchdog_errors: tuple[HealthAlert, ...] = ()
     security_issues: tuple[IssueRef, ...] = ()
     returned_to_human: tuple[IssueRef, ...] = ()

@@ -33,6 +33,7 @@ from server.core.verbs import (
     OuterHostBindings,
     ProposalIngestResult,
     PublishedPr,
+    RunnerStatus,
     SkillMetadata,
 )
 
@@ -141,6 +142,7 @@ class HostOrchestrator:
         self,
         *,
         alerts: Sequence[HealthAlert] = (),
+        runners: Sequence[RunnerStatus] = (),
         now_utc: dt.datetime | None = None,
     ) -> TickOutcome:
         """Execute one deterministic Outer Host tick across PRs, issues, diagnostics, and Board."""
@@ -263,6 +265,7 @@ class HostOrchestrator:
         board_state = BoardState(
             generated_at=now.isoformat(),
             repo=self.bindings.repo,
+            runners=tuple(runners),
             watchdog_errors=watchdog_errors,
             security_issues=tuple(security_items[:3]),
             returned_to_human=tuple(returned_items[:5]),

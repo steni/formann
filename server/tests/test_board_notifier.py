@@ -13,6 +13,7 @@ from server.bindings.board_notifier import (
     BoardNotifierBinding,
     RunnerHostSpec,
     collect_runner_health,
+    collect_runner_health_and_status,
     collectRunnerHealth,
     filter_new_alerts,
     format_slack_nudge,
@@ -28,6 +29,7 @@ from server.core.verbs import (
     DiagnosisResult,
     HealthAlert,
     IssueRef,
+    RunnerStatus,
 )
 
 
@@ -57,6 +59,64 @@ class TestBoardNotifierBinding(unittest.TestCase):
         self.assertIn("host:stalled:smia:49-implement.stdout.jsonl", keys)
         self.assertIn("host:repeat-fail:smia:#49", keys)
         self.assertEqual(len(collect_runner_health(hosts, probe_runner=lambda *_: (0, "ALIVE=1\nSTATE_MISSING=0\n", ""))), 0)
+
+    def test_runner_status_working_idle_down_unreachable_and_board_card(self) -> None:
+        hosts = [
+            RunnerHostSpec(label="smia", ssh_target="local", state_dir="/tmp/state"),
+            RunnerHostSpec(label="omumu.local", ssh_target="steni@100.107.99.65", state_dir="/tmp/state"),
+            RunnerHostSpec(label="down-box", ssh_target="local", state_dir="/tmp/state"),
+            RunnerHostSpec(label="offline-box", ssh_target="steni@100.99.99.99", state_dir="/tmp/state"),
+        ]
+
+        def fake_probe(host: RunnerHostSpec, _stall: int) -> tuple[int, str, str]:
+            if host.label == "smia":
+                return (
+                    0,
+                    "\n".join(
+                        [
+                            "ALIVE=1",
+                            "STATE_MISSING=0",
+                            "ACTIVE_DISPATCH=1",
+                            "ACTIVE_FEATURE=skills-over-mcp",
+                            "ACTIVE_ISSUE=#2494",
+                            "ACTIVE_STAGE=implement",
+                            "ACTIVE_ELAPSED=1080",
+                        ]
+                    ),
+                    "",
+                )
+            if host.label == "omumu.local":
+                return (0, "ALIVE=1\nSTATE_MISSING=0\n", "")
+            if host.label == "down-box":
+                return (0, "ALIVE=0\nSTATE_MISSING=0\n", "")
+            return (124, "", "timeout")
+
+        alerts, runners = collect_runner_health_and_status(hosts, probe_runner=fake_probe)
+        by_host = {r.host: r for r in runners}
+        self.assertEqual(by_host["smia"].state, "working")
+        self.assertEqual(by_host["smia"].feature, "skills-over-mcp")
+        self.assertEqual(by_host["smia"].issue_ref, "#2494")
+        self.assertEqual(by_host["smia"].stage, "implement")
+        self.assertEqual(by_host["smia"].elapsed_minutes, 18)
+        self.assertEqual(by_host["omumu.local"].state, "idle")
+        self.assertEqual(by_host["down-box"].state, "down")
+        self.assertEqual(by_host["offline-box"].state, "unreachable")
+        self.assertTrue(any(a.key == "host:runner-down:down-box" for a in alerts))
+
+        html_out = render_board_html(
+            BoardState(
+                generated_at="2026-12-01T13:25:00+00:00",
+                repo="omumuas/omumu",
+                runners=tuple(runners),
+            )
+        )
+        self.assertIn("Active Runners", html_out)
+        self.assertIn("Working · 18m", html_out)
+        self.assertIn("skills-over-mcp", html_out)
+        self.assertIn("https://github.com/omumuas/omumu/issues/2494", html_out)
+        self.assertIn(">Idle<", html_out)
+        self.assertIn(">Down<", html_out)
+        self.assertIn(">Unreachable<", html_out)
 
     def test_render_board_html_contains_all_slots_actions_and_escapes_xss(self) -> None:
         state = BoardState(
