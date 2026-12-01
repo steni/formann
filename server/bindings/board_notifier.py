@@ -84,7 +84,7 @@ if [ -f "$STATE_DIR/dispatch.cid" ] && pgrep -f 'docker run.*dispatch\.cid' >/de
   cid_mtime="$(stat -c %Y "$STATE_DIR/dispatch.cid" 2>/dev/null || stat -f %m "$STATE_DIR/dispatch.cid" 2>/dev/null || echo "$NOW")"
   echo "ACTIVE_ELAPSED=$(( NOW - cid_mtime ))"
   if [ -f "$STATE_DIR/service.log" ]; then
-    feat="$(grep -E 'runner: claimed [^ ]+ on ' "$STATE_DIR/service.log" 2>/dev/null | tail -1 | sed -E 's/.*runner: claimed ([^ ]+) on .*/\1/')"
+    feat="$(grep -E 'runner: (claimed|took over the stale claim on) ' "$STATE_DIR/service.log" 2>/dev/null | tail -1 | sed -E 's/.*refs\/formann\/claims\/([^)]+).*/\1/; s/.*runner: claimed ([^ ]+) on .*/\1/')"
     [ -n "$feat" ] && echo "ACTIVE_FEATURE=$feat"
     start_line="$(grep -E '\] [^ ]+ [^ ]+ → starting' "$STATE_DIR/service.log" 2>/dev/null | tail -1)"
     if [ -n "$start_line" ]; then

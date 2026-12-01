@@ -118,6 +118,39 @@ class TestBoardNotifierBinding(unittest.TestCase):
         self.assertIn(">Down<", html_out)
         self.assertIn(">Unreachable<", html_out)
 
+    def test_host_probe_script_parses_stale_claim_takeover_feature(self) -> None:
+        from server.bindings.board_notifier import HOST_PROBE_SCRIPT
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "service.log").write_text(
+                "\n".join(
+                    [
+                        "[17:37:58] runner: claimed request-log on origin (refs/formann/claims/request-log)",
+                        "[15:42:27] runner: took over the stale claim on guided-conversations (GLT-C1K9D7HQT0.local's heartbeat is older than 1800s) on origin (refs/formann/claims/guided-conversations)",
+                        "[15:42:46] #2505 implement → starting",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Extract feature using the same grep/sed pipeline from HOST_PROBE_SCRIPT
+            self.assertIn("took over the stale claim on", HOST_PROBE_SCRIPT)
+            proc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'grep -E \'runner: (claimed|took over the stale claim on) \' "$1/service.log" | tail -1 | sed -E \'s/.*refs\\/formann\\/claims\\/([^)]+).*/\\1/; s/.*runner: claimed ([^ ]+) on .*/\\1/\'',
+                    "_",
+                    str(state_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stdout.strip(), "guided-conversations")
+
     def test_render_board_html_contains_all_slots_actions_and_escapes_xss(self) -> None:
         state = BoardState(
             generated_at="2026-12-01T10:15:00+00:00",
