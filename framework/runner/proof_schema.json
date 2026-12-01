@@ -44,6 +44,17 @@
       "enum": ["PASS", "FAIL", "UNCERTAIN"],
       "description": "Consolidated review verdict from the Sandbox Runner review step."
     },
+    "review_checks": {
+      "type": "object",
+      "required": ["code", "security", "a11y"],
+      "additionalProperties": false,
+      "description": "Per-dimension outcomes from the consolidated in-sandbox code/security/accessibility review.",
+      "properties": {
+        "code": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] },
+        "security": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] },
+        "a11y": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] }
+      }
+    },
     "human_criteria_remaining": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },

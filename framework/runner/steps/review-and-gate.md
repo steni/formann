@@ -10,11 +10,11 @@ The issue ref is appended to this prompt below the `---` separator at the end. I
 
 1. **Read the issue.** Note the acceptance criteria and the Agent Brief. Read any prior comments to understand the implementation summary's Evidence block.
 
-2. **Run an independent review.** Use the `Agent` tool with:
+2. **Run an independent consolidated review (code, security, and accessibility).** Use the `Agent` tool with:
 
    - `subagent_type`: `"review-issue"`
    - `description`: a short label like `"AFK gate review of <ref>"`
-   - `prompt`: brief the agent the way you would brief any review — give it the issue ref and ask it to review the commits that completed the issue. Whether the Evidence block's proof shows each criterion is the claims review's job (next step), not this agent's. The agent is decision-neutral; it returns findings only.
+   - `prompt`: brief the agent the way you would brief any review — give it the issue ref and ask it to review the commits that completed the issue across three explicit dimensions: **code** (correctness, intent, red-team pass, map-check), **security** (injection, XSS, auth/authorization bypass, secret exposure, unsafe defaults), and **accessibility (a11y)** (semantic HTML, ARIA labels, keyboard navigation, contrast — mark `SKIPPED` when no UI/template/CSS files changed). Ask it to end its Verification summary with a machine-readable check line: `review_checks: code=<PASS|FAIL|UNCERTAIN> security=<PASS|FAIL|UNCERTAIN> a11y=<PASS|FAIL|UNCERTAIN|SKIPPED>`. Whether the Evidence block's proof shows each criterion is the claims review's job (next step), not this agent's. The agent is decision-neutral; it returns findings only.
 
    The agent's full output is the **general review findings**. You will paste it verbatim into the comment.
 

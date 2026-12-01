@@ -28,6 +28,7 @@ from typing import Any
 
 VALID_STATUSES = frozenset({"PROVEN", "FAILED"})
 VALID_REVIEW_VERDICTS = frozenset({"PASS", "FAIL", "UNCERTAIN"})
+VALID_CHECK_VERDICTS = frozenset({"PASS", "FAIL", "UNCERTAIN", "SKIPPED"})
 MAX_MERMAID_NODES = 10
 
 # Matches Mermaid node identifiers in edges (A --> B, A[Label] --> B(Label))
@@ -108,6 +109,28 @@ class ProofEvidence:
 
 
 @dataclass(frozen=True)
+class ReviewChecks:
+    code: str = "PASS"
+    security: str = "PASS"
+    a11y: str = "PASS"
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "code": self.code,
+            "security": self.security,
+            "a11y": self.a11y,
+        }
+
+    def consolidated_verdict(self) -> str:
+        vals = (self.code, self.security, self.a11y)
+        if "FAIL" in vals:
+            return "FAIL"
+        if "UNCERTAIN" in vals:
+            return "UNCERTAIN"
+        return "PASS"
+
+
+@dataclass(frozen=True)
 class ProofDocument:
     issue_ref: str
     status: str
@@ -116,9 +139,10 @@ class ProofDocument:
     review_verdict: str
     human_criteria_remaining: tuple[str, ...] = ()
     evidence: ProofEvidence = field(default_factory=ProofEvidence)
+    review_checks: ReviewChecks | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "issue_ref": self.issue_ref,
             "status": self.status,
             "conventions_ok": self.conventions_ok,
@@ -127,6 +151,9 @@ class ProofDocument:
             "human_criteria_remaining": list(self.human_criteria_remaining),
             "evidence": self.evidence.to_dict(),
         }
+        if self.review_checks is not None:
+            out["review_checks"] = self.review_checks.to_dict()
+        return out
 
 
 class ProofValidationError(ValueError):
@@ -182,6 +209,13 @@ def _mandatory_gates_pass(data: dict[str, Any]) -> tuple[bool, list[str]]:
     if data.get("review_verdict") != "PASS":
         reasons.append(f"review_verdict is {data.get('review_verdict')!r}, expected 'PASS'")
 
+    checks = data.get("review_checks")
+    if isinstance(checks, dict):
+        for dim in ("code", "security", "a11y"):
+            val = checks.get(dim)
+            if val in ("FAIL", "UNCERTAIN"):
+                reasons.append(f"review_checks.{dim} is {val!r}")
+
     return (len(reasons) == 0), reasons
 
 
@@ -206,7 +240,7 @@ def validate_proof(proof: ProofDocument | dict[str, Any]) -> list[str]:
         if key not in data:
             errors.append(f"missing required field: {key}")
 
-    allowed_top = set(required)
+    allowed_top = set(required) | {"review_checks"}
     extra_top = sorted(set(data.keys()) - allowed_top)
     if extra_top:
         errors.append(f"unexpected top-level fields: {', '.join(extra_top)}")
@@ -245,6 +279,22 @@ def validate_proof(proof: ProofDocument | dict[str, Any]) -> list[str]:
 
     if "review_verdict" in data and data["review_verdict"] not in VALID_REVIEW_VERDICTS:
         errors.append(f"review_verdict must be one of {sorted(VALID_REVIEW_VERDICTS)}")
+
+    if "review_checks" in data and data["review_checks"] is not None:
+        rc = data["review_checks"]
+        if not isinstance(rc, dict):
+            errors.append("review_checks must be an object")
+        else:
+            for dim in ("code", "security", "a11y"):
+                if dim not in rc:
+                    errors.append(f"review_checks missing required field: {dim}")
+                elif rc[dim] not in VALID_CHECK_VERDICTS:
+                    errors.append(
+                        f"review_checks.{dim} must be one of {sorted(VALID_CHECK_VERDICTS)}"
+                    )
+            extra_rc = sorted(set(rc.keys()) - {"code", "security", "a11y"})
+            if extra_rc:
+                errors.append(f"review_checks has unexpected fields: {', '.join(extra_rc)}")
 
     if "human_criteria_remaining" in data:
         hcr = data["human_criteria_remaining"]
@@ -319,7 +369,8 @@ def produce_proof(
     tests_passed: int,
     tests_total: int,
     tests_added: int = 0,
-    review_verdict: str,
+    review_verdict: str | None = None,
+    review_checks: ReviewChecks | None = None,
     human_criteria_remaining: list[str] | tuple[str, ...] = (),
     bug_repro: BugRepro | None = None,
     mermaid_diagram: str | None = None,
@@ -334,11 +385,24 @@ def produce_proof(
         ui_screenshots=tuple(ui_screenshots),
         tier2_risk_bound=tier2_risk_bound,
     )
+    effective_verdict = review_verdict
+    if effective_verdict is None:
+        effective_verdict = (
+            review_checks.consolidated_verdict() if review_checks is not None else "UNCERTAIN"
+        )
+    elif review_checks is not None:
+        # Never allow a PASS top-level verdict if any sub-check failed or is uncertain
+        sub_verdict = review_checks.consolidated_verdict()
+        if sub_verdict == "FAIL":
+            effective_verdict = "FAIL"
+        elif sub_verdict == "UNCERTAIN" and effective_verdict == "PASS":
+            effective_verdict = "UNCERTAIN"
+
     gates_ok = (
         conventions_ok is True
         and tests_total >= 0
         and tests_passed == tests_total
-        and review_verdict == "PASS"
+        and effective_verdict == "PASS"
     )
     status = "PROVEN" if gates_ok else "FAILED"
 
@@ -347,9 +411,10 @@ def produce_proof(
         status=status,
         conventions_ok=conventions_ok,
         tests=tests,
-        review_verdict=review_verdict,
+        review_verdict=effective_verdict,
         human_criteria_remaining=tuple(human_criteria_remaining),
         evidence=evidence,
+        review_checks=review_checks,
     )
     errors = validate_proof(doc)
     if errors:
@@ -372,11 +437,17 @@ def render_proof_card(proof: ProofDocument | dict[str, Any]) -> str:
         tests_str += f" (+{tests['added']} added)"
 
     # 3-line receipt
+    review_summary = f"`{data['review_verdict']}`"
+    if data.get("review_checks"):
+        rc = data["review_checks"]
+        review_summary += (
+            f" (code `{rc['code']}` · security `{rc['security']}` · a11y `{rc['a11y']}`)"
+        )
     lines = [
         f"## Proof Card — `{data['issue_ref']}` [{status_badge}]",
         "",
         f"- **Status:** `{status_badge}`",
-        f"- **Verification Gate:** Conventions `{conv_badge}` · Tests `{tests_str}` · Review `{data['review_verdict']}`",
+        f"- **Verification Gate:** Conventions `{conv_badge}` · Tests `{tests_str}` · Review {review_summary}",
         f"- **Human Criteria Remaining:** `{len(data['human_criteria_remaining'])}`",
     ]
 
@@ -501,6 +572,27 @@ def emit_proof_artifacts(
     }
 
 
+_REVIEW_CHECKS_RE = re.compile(
+    r"review_checks:\s*code=(PASS|FAIL|UNCERTAIN|SKIPPED)\s+"
+    r"security=(PASS|FAIL|UNCERTAIN|SKIPPED)\s+"
+    r"a11y=(PASS|FAIL|UNCERTAIN|SKIPPED)",
+    re.IGNORECASE,
+)
+
+
+def parse_review_checks(review_text: str) -> ReviewChecks | None:
+    """Extract structured code/security/a11y check verdicts from review output."""
+    matches = list(_REVIEW_CHECKS_RE.finditer(review_text or ""))
+    if not matches:
+        return None
+    last = matches[-1]
+    return ReviewChecks(
+        code=last.group(1).upper(),
+        security=last.group(2).upper(),
+        a11y=last.group(3).upper(),
+    )
+
+
 def _cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Formann Sandbox Proof Producer")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -553,13 +645,24 @@ def _cli(argv: list[str] | None = None) -> int:
             else None
         )
         tests_raw = raw.get("tests") or {}
+        rc_raw = raw.get("review_checks")
+        review_checks = (
+            ReviewChecks(
+                code=rc_raw["code"],
+                security=rc_raw["security"],
+                a11y=rc_raw["a11y"],
+            )
+            if isinstance(rc_raw, dict)
+            else None
+        )
         doc = produce_proof(
             issue_ref=raw["issue_ref"],
             conventions_ok=bool(raw["conventions_ok"]),
             tests_passed=int(tests_raw.get("passed", 0)),
             tests_total=int(tests_raw.get("total", 0)),
             tests_added=int(tests_raw.get("added", 0)),
-            review_verdict=raw["review_verdict"],
+            review_verdict=raw.get("review_verdict"),
+            review_checks=review_checks,
             human_criteria_remaining=raw.get("human_criteria_remaining") or [],
             bug_repro=bug,
             mermaid_diagram=ev.get("mermaid_diagram"),

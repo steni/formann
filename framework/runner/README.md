@@ -853,6 +853,15 @@ deterministic gates (conventions, tests, and review verdict) against
 - `AUDIT_TRAIL.md` — collapsed forensic `<details>` trail keeping raw logs
   and full review output secondary to the Proof Card.
 
+Consolidated in-sandbox review (`steps/review-and-gate.md`) checks code,
+security, and accessibility (`review_checks: { code, security, a11y }`) inside
+the Sandbox Runner so external GitHub Actions review bots are not required.
+When changed files match a consumer's configured UI globs, `ui_evidence.py`
+(`should_run_ui_evidence` / `run_ui_evidence_hook`) invokes the consumer's
+`localhost` UI-verification command inside the zero-credential sandbox and
+attaches happy-path and error-state screenshots to `PROOF.json`; non-UI diffs
+skip the hook with zero browser startup overhead.
+
 Run the Python unit suite alongside the `bats` suite:
 
 ```sh
