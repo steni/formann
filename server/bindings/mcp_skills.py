@@ -22,8 +22,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, IO
+from urllib.parse import unquote
 
-from server.core.verbs import SkillDocument, SkillMetadata
+from server.core.chat_policy import InvalidThreadKeyError, ThreadBusyError
+from server.core.verbs import BoardThread, ChatBinding, ChatStreamEvent, SkillDocument, SkillMetadata
 
 
 MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -269,6 +271,69 @@ def serve_stdio(
     return 0
 
 
+def format_sse_event(ev: ChatStreamEvent) -> bytes:
+    """Format one ChatStreamEvent as an SSE frame."""
+    payload = json.dumps(ev.data, ensure_ascii=False)
+    return f"event: {ev.event}\ndata: {payload}\n\n".encode("utf-8")
+
+
+def _serialize_thread(thread: BoardThread) -> dict[str, Any]:
+    return {
+        "key": thread.key,
+        "title": thread.title,
+        "session_id": thread.session_id,
+        "busy": thread.busy,
+        "updated_at": thread.updated_at,
+        "messages": [
+            {"role": m.role, "text": m.text, "timestamp": m.timestamp}
+            for m in thread.messages
+        ],
+        "chips": [
+            {"label": c.label, "prompt": c.prompt}
+            for c in thread.chips
+        ],
+    }
+
+
+def _json_response(status: int, payload: dict[str, Any]) -> tuple[int, str, bytes]:
+    return (
+        status,
+        "application/json; charset=utf-8",
+        json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    )
+
+
+def _extract_thread_key_for_messages(clean_path: str) -> str | None:
+    prefix = "/api/threads/"
+    suffix = "/messages"
+    if clean_path.startswith(prefix) and clean_path.endswith(suffix):
+        raw = clean_path[len(prefix) : -len(suffix)]
+        return unquote(raw)
+    return None
+
+
+def _extract_thread_key_for_reset(clean_path: str) -> str | None:
+    prefix = "/api/threads/"
+    suffix = "/reset"
+    if clean_path.startswith(prefix) and clean_path.endswith(suffix):
+        raw = clean_path[len(prefix) : -len(suffix)]
+        return unquote(raw)
+    return None
+
+
+def _parse_message_text(body: bytes) -> str:
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid JSON payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be a JSON object")
+    text = str(payload.get("text") if "text" in payload else payload.get("message") or "").strip()
+    if not text:
+        raise ValueError("Message text must be non-empty")
+    return text
+
+
 def dispatch_http_request(
     *,
     method: str,
@@ -276,10 +341,13 @@ def dispatch_http_request(
     body: bytes,
     board_path: Path,
     skills_binding: McpSkillsBinding,
+    chat_binding: ChatBinding | None = None,
 ) -> tuple[int, str, bytes]:
-    """Pure HTTP router for the Outer Host Board + MCP endpoint."""
+    """Pure HTTP router for the Outer Host Board + MCP + Board Thread endpoints."""
+    clean_path = path.split("?", 1)[0]
+
     if method == "GET":
-        if path in {"/", "/board", "/board.html"}:
+        if clean_path in {"/", "/board", "/board.html"}:
             if board_path.is_file():
                 return (HTTPStatus.OK, "text/html; charset=utf-8", board_path.read_bytes())
             return (
@@ -287,11 +355,23 @@ def dispatch_http_request(
                 "text/html; charset=utf-8",
                 b"<!doctype html><html><body><h1>Formann Board not yet generated.</h1></body></html>",
             )
-        if path == "/healthz":
+        if clean_path == "/healthz":
             return (HTTPStatus.OK, "application/json", b'{"ok":true}')
+        if clean_path.startswith("/api/threads/"):
+            if chat_binding is None:
+                return _json_response(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "Board chat is not configured"},
+                )
+            raw_key = unquote(clean_path[len("/api/threads/") :])
+            try:
+                thread = chat_binding.get_thread(raw_key)
+            except InvalidThreadKeyError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, _serialize_thread(thread))
         return (HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
 
-    if method == "POST" and path == "/mcp":
+    if method == "POST" and clean_path == "/mcp":
         try:
             req = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -308,6 +388,44 @@ def dispatch_http_request(
             json.dumps(resp).encode("utf-8"),
         )
 
+    if method == "POST":
+        reset_key = _extract_thread_key_for_reset(clean_path)
+        if reset_key is not None:
+            if chat_binding is None:
+                return _json_response(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "Board chat is not configured"},
+                )
+            try:
+                chat_binding.reset_thread(reset_key)
+                thread = chat_binding.get_thread(reset_key)
+            except InvalidThreadKeyError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except ThreadBusyError as exc:
+                return _json_response(HTTPStatus.CONFLICT, {"error": str(exc)})
+            return _json_response(HTTPStatus.OK, _serialize_thread(thread))
+
+        msg_key = _extract_thread_key_for_messages(clean_path)
+        if msg_key is not None:
+            if chat_binding is None:
+                return _json_response(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "Board chat is not configured"},
+                )
+            try:
+                text = _parse_message_text(body)
+                stream = chat_binding.send_message(msg_key, text)
+            except (InvalidThreadKeyError, ValueError) as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except ThreadBusyError as exc:
+                return _json_response(HTTPStatus.CONFLICT, {"error": str(exc)})
+            chunks = [format_sse_event(ev) for ev in stream]
+            return (
+                HTTPStatus.OK,
+                "text/event-stream; charset=utf-8",
+                b"".join(chunks),
+            )
+
     return (HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", b"Not Found")
 
 
@@ -317,8 +435,9 @@ def create_http_server(
     port: int,
     board_path: Path,
     skills_binding: McpSkillsBinding,
+    chat_binding: ChatBinding | None = None,
 ) -> ThreadingHTTPServer:
-    """Create a Tailscale/localhost-only HTTP server hosting the live Board and MCP endpoint."""
+    """Create a Tailscale/localhost-only HTTP server hosting the live Board, MCP, and Board Threads."""
     safe_host = validate_bind_host(host)
 
     class OuterHostHandler(BaseHTTPRequestHandler):
@@ -339,18 +458,59 @@ def create_http_server(
                 body=b"",
                 board_path=board_path,
                 skills_binding=skills_binding,
+                chat_binding=chat_binding,
             )
             self._send_bytes(status, ctype, data)
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
+            clean_path = self.path.split("?", 1)[0]
+            msg_key = _extract_thread_key_for_messages(clean_path)
+
+            if msg_key is not None and chat_binding is not None:
+                try:
+                    text = _parse_message_text(raw)
+                    stream = chat_binding.send_message(msg_key, text)
+                except (InvalidThreadKeyError, ValueError) as exc:
+                    status, ctype, data = _json_response(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": str(exc)},
+                    )
+                    self._send_bytes(status, ctype, data)
+                    return
+                except ThreadBusyError as exc:
+                    status, ctype, data = _json_response(
+                        HTTPStatus.CONFLICT,
+                        {"error": str(exc)},
+                    )
+                    self._send_bytes(status, ctype, data)
+                    return
+
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                try:
+                    for ev in stream:
+                        self.wfile.write(format_sse_event(ev))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    close_fn = getattr(stream, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                return
+
             status, ctype, data = dispatch_http_request(
                 method="POST",
                 path=self.path,
                 body=raw,
                 board_path=board_path,
                 skills_binding=skills_binding,
+                chat_binding=chat_binding,
             )
             self._send_bytes(status, ctype, data)
 

@@ -3,7 +3,7 @@
 
 Subcommands:
   - `tick`      Run one deterministic Outer Host tick (health, PRs, RADAR, Board, 1-line Slack)
-  - `serve`     Serve the live HTML Board and MCP endpoint over Tailscale/localhost only
+  - `serve`     Serve the live HTML Board, MCP, and Board Threads over Tailscale/localhost only
   - `mcp-stdio` Serve Formann skills over stdio MCP transport (SEP-2640)
   - `ingest`    Ingest a JSON batch of Beast Proposals into `formann:status:needs-triage`
 """
@@ -16,8 +16,10 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Callable
 
 from server.bindings.beast_inbox import BeastInboxBinding
+from server.bindings.board_chat import BoardChatBinding
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
     collect_runner_health_and_status,
@@ -25,15 +27,20 @@ from server.bindings.board_notifier import (
 )
 from server.bindings.diagnosis import BoundedDiagnosisProvider
 from server.bindings.github_forge import GitHubForgeBinding, trust_config_from_env
-from server.bindings.mcp_skills import McpSkillsBinding, create_http_server, serve_stdio
+from server.bindings.mcp_skills import (
+    McpSkillsBinding,
+    create_http_server,
+    serve_stdio,
+    validate_bind_host,
+)
 from server.core.orchestrator import HostOrchestrator
-from server.core.verbs import OuterHostBindings
+from server.core.verbs import BoardState, OuterHostBindings
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Formann Outer Host CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -53,13 +60,32 @@ def main(argv: list[str] | None = None) -> int:
     p_tick.add_argument("--hosts", default=os.environ.get("FORMANN_HOSTS", ""))
     p_tick.add_argument("--enable-diagnosis", action="store_true")
 
-    p_serve = sub.add_parser("serve", help="Serve live HTML Board + MCP over Tailscale/localhost")
+    p_serve = sub.add_parser("serve", help="Serve live HTML Board + MCP + Board Threads over Tailscale/localhost")
     p_serve.add_argument("--host", default=os.environ.get("FORMANN_BIND_HOST", "127.0.0.1"))
     p_serve.add_argument("--port", type=int, default=int(os.environ.get("FORMANN_BIND_PORT", "8787")))
+    p_serve.add_argument("--repo", default=os.environ.get("FORMANN_REPO", "omumuas/omumu"))
     p_serve.add_argument(
         "--board-path",
         type=Path,
         default=Path(os.environ.get("FORMANN_BOARD_PATH", str(Path.home() / ".cache" / "formann" / "board.html"))),
+    )
+    p_serve.add_argument(
+        "--state-path",
+        type=Path,
+        default=Path(os.environ.get("FORMANN_STATE_PATH", str(Path.home() / ".cache" / "formann" / "state.json"))),
+    )
+    p_serve.add_argument("--board-url", default=os.environ.get("FORMANN_BOARD_URL", ""))
+    p_serve.add_argument("--hosts", default=os.environ.get("FORMANN_HOSTS", ""))
+    chat_workdir_env = os.environ.get("FORMANN_CHAT_WORKDIR", "").strip()
+    p_serve.add_argument(
+        "--chat-workdir",
+        type=Path,
+        default=Path(chat_workdir_env) if chat_workdir_env else None,
+    )
+    p_serve.add_argument(
+        "--threads-dir",
+        type=Path,
+        default=Path(os.environ.get("FORMANN_THREADS_DIR", str(Path.home() / ".cache" / "formann" / "threads"))),
     )
     p_serve.add_argument("--framework-root", type=Path, default=REPO_ROOT / "framework")
 
@@ -76,20 +102,84 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(os.environ.get("FORMANN_INBOX_STATE_PATH", str(Path.home() / ".cache" / "formann" / "inbox.json"))),
     )
 
+    return parser
+
+
+def _make_fast_board_refresh(args: argparse.Namespace) -> Callable[[str], None]:
+    """Build a post-turn Board refresh callback that updates board.html silently (no Slack)."""
+
+    def _refresh(_thread_key: str) -> None:
+        forge = GitHubForgeBinding(args.repo)
+        notifier = BoardNotifierBinding(
+            board_path=args.board_path,
+            state_path=args.state_path,
+            board_url=args.board_url,
+            menu_enabled=False,
+            slack_sender=lambda _msg: False,
+        )
+        orch = HostOrchestrator(
+            OuterHostBindings(
+                forge=forge,
+                board_notifier=notifier,
+                repo=args.repo,
+            ),
+            trust_config=trust_config_from_env(),
+        )
+        alerts, runners = (
+            collect_runner_health_and_status(parse_hosts_spec(args.hosts))
+            if args.hosts
+            else ([], [])
+        )
+        orch.run_tick(
+            alerts=alerts,
+            runners=runners,
+            now_utc=dt.datetime.now(dt.timezone.utc),
+        )
+
+    return _refresh
+
+
+def build_serve_components(
+    args: argparse.Namespace,
+    *,
+    on_turn_complete: Callable[[str], None] | None = None,
+) -> tuple[str, int, Path, McpSkillsBinding, BoardChatBinding]:
+    """Validate bind host and construct Outer Host HTTP server bindings for `serve`."""
+    safe_host = validate_bind_host(args.host)
+    skills = McpSkillsBinding(args.framework_root)
+    refresh_hook = on_turn_complete if on_turn_complete is not None else _make_fast_board_refresh(args)
+    chat = BoardChatBinding(
+        threads_dir=args.threads_dir,
+        workdir=args.chat_workdir,
+        board_state_provider=lambda: BoardState(
+            generated_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+            repo=args.repo,
+        ),
+        on_turn_complete=refresh_hook,
+    )
+    return safe_host, args.port, args.board_path, skills, chat
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.cmd == "mcp-stdio":
         return serve_stdio(McpSkillsBinding(args.framework_root))
 
     if args.cmd == "serve":
-        skills = McpSkillsBinding(args.framework_root)
+        safe_host, port, board_path, skills, chat = build_serve_components(args)
         httpd = create_http_server(
-            host=args.host,
-            port=args.port,
-            board_path=args.board_path,
+            host=safe_host,
+            port=port,
+            board_path=board_path,
             skills_binding=skills,
+            chat_binding=chat,
         )
-        print(f"Formann Outer Host listening on http://{args.host}:{args.port}/ (Board + /mcp)", file=sys.stderr)
+        print(
+            f"Formann Outer Host listening on http://{safe_host}:{port}/ (Board + /mcp + /api/threads)",
+            file=sys.stderr,
+        )
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

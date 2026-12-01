@@ -454,6 +454,24 @@ def _esc(val: Any) -> str:
     return html.escape(str(val or ""), quote=True)
 
 
+def _chat_trigger(thread_key: str, title: str, label: str = "Chat") -> str:
+    return (
+        f'<button type="button" class="btn small chat-trigger" '
+        f'data-thread-key="{_esc(thread_key)}" '
+        f'data-thread-title="{_esc(title)}" '
+        f'onclick="openBoardThreadFromEl(this)">{_esc(label)}</button>'
+    )
+
+
+def _alert_thread_key(alert: HealthAlert) -> str:
+    parts = (alert.key or "").split(":")
+    if len(parts) >= 3 and parts[0] == "host" and parts[2]:
+        candidate = f"runner:{parts[2]}"
+        if ".." not in candidate and "/" not in candidate and "\\" not in candidate:
+            return candidate
+    return "general"
+
+
 def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") -> str:
     """Render a calm, zero-dependency, self-contained, XSS-safe HTML Formann Board."""
     repo = board_state.repo
@@ -514,7 +532,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             runner_rows.append(
                 f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
                 f'<span class="sub">— {summary}</span></div>'
-                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span></div></li>'
+                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span>'
+                f'{_chat_trigger(f"runner:{r.host}", f"Runner {r.host}")}</div></li>'
             )
         runners_card_html = (
             '<section class="card">'
@@ -531,13 +550,15 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         for e in errs:
             items.append(
                 f'<li class="row danger"><div class="row-main"><strong>{_esc(e.title)}</strong>'
-                f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div></li>'
+                f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div>'
+                f'<div class="pills">{_chat_trigger(_alert_thread_key(e), e.title)}</div></li>'
             )
         for diag in diagnoses:
             items.append(
                 f'<li class="row warn"><div class="row-main"><strong>Returned to Human — Diagnosis ({_esc(diag.run_id)})</strong>'
                 f'<div class="sub">{_esc(diag.hypothesis)} → <em>{_esc(diag.next_step)}</em></div></div>'
-                f'<div class="pills"><span class="pill warn">1-shot diagnosis</span></div></li>'
+                f'<div class="pills"><span class="pill warn">1-shot diagnosis</span>'
+                f'{_chat_trigger("general", f"Diagnosis ({diag.run_id})")}</div></li>'
             )
         for iss in returned:
             diag_html = ""
@@ -549,13 +570,15 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             items.append(
                 f'<li class="row warn"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'<strong>{_esc(iss.title)}</strong>{diag_html}</div>'
-                f'<div class="pills"><span class="pill warn">Returned to Human</span></div></li>'
+                f'<div class="pills"><span class="pill warn">Returned to Human</span>'
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         for iss in sec:
             items.append(
                 f'<li class="row danger"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'<strong>{_esc(iss.title)}</strong></div>'
-                f'<div class="pills"><span class="pill danger">Security HITL</span></div></li>'
+                f'<div class="pills"><span class="pill danger">Security HITL</span>'
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         slot1_html = f'<ul class="list">{"".join(items)}</ul>'
 
@@ -568,7 +591,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         )
         t1_rows = "".join(
             f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
-            f'{_esc(p.title)}</div><div class="pills"><span class="pill ok">Proven · Tier 1</span></div></li>'
+            f'{_esc(p.title)}</div><div class="pills"><span class="pill ok">Proven · Tier 1</span>'
+            f'{_chat_trigger(f"pr:{p.number}", f"PR #{p.number} — {p.title}")}</div></li>'
             for p in t1
         )
         t1_html = (
@@ -581,7 +605,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     if auto_merged:
         am_rows = "".join(
             f'<li class="row"><div class="row-main"><a href="{_esc(r.url)}" target="_blank">#{r.number}</a> '
-            f'{_esc(r.title)}</div><div class="pills"><span class="pill ok">Auto-merged</span></div></li>'
+            f'{_esc(r.title)}</div><div class="pills"><span class="pill ok">Auto-merged</span>'
+            f'{_chat_trigger(f"pr:{r.number}", f"PR #{r.number} — {r.title}")}</div></li>'
             for r in auto_merged
         )
         auto_merged_html = (
@@ -603,7 +628,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             t2_rows.append(
                 f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
                 f'<strong>{_esc(p.title)}</strong> · <a href="{_esc(p.url)}" target="_blank">Proof Card</a></div>'
-                f'<div class="pills">{badges}</div></li>'
+                f'<div class="pills">{badges}{_chat_trigger(f"pr:{p.number}", f"PR #{p.number} — {p.title}")}</div></li>'
             )
         t2_html = f'<ul class="list">{"".join(t2_rows)}</ul>'
 
@@ -625,7 +650,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
                 f'<li class="row"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'{_esc(iss.title)}</div>'
                 f'<div class="actions"><code id="{cid}" class="hidden">{_esc(triage_cmd)}</code>'
-                f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button></div></li>'
+                f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button> '
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         prio_html = f'<ul class="list">{"".join(prio_rows)}</ul>'
 
@@ -637,8 +663,9 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             '<div class="explore">'
             f'<div class="row-main"><span class="pill explore-pill">EXPLORE (optional)</span> '
             f'<a href="{_esc(e0.url)}" target="_blank">#{e0.number}</a> {_esc(e0.title)}</div>'
-            f'<code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
-            '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button>'
+            f'<div class="actions"><code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
+            '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button> '
+            f'{_chat_trigger(f"issue:{e0.number}", f"Issue #{e0.number} — {e0.title}")}</div>'
             '</div>'
         )
 
@@ -783,13 +810,84 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     background: var(--brand-primary-container);
   }}
   .footnote {{ margin-top: 10px; color: var(--on-surface-muted); font-size: 0.84rem; }}
+  .header-right {{ display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }}
+  .drawer-backdrop {{
+    position: fixed; inset: 0; background: rgba(26, 28, 30, 0.35);
+    z-index: 900; opacity: 0; pointer-events: none; transition: opacity 0.18s ease;
+  }}
+  .drawer-backdrop.open {{ opacity: 1; pointer-events: auto; }}
+  .drawer {{
+    position: fixed; top: 0; right: 0; height: 100vh; width: min(520px, 100vw);
+    background: var(--surface-card); border-left: 1px solid var(--outline);
+    box-shadow: -8px 0 28px rgba(26, 28, 30, 0.14);
+    z-index: 950; display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform 0.2s ease, width 0.2s ease;
+  }}
+  .drawer.open {{ transform: translateX(0); }}
+  .drawer.fullscreen {{ width: 100vw; border-left: none; }}
+  .drawer-header {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 14px 18px; border-bottom: 1px solid var(--outline);
+    background: var(--surface);
+  }}
+  .drawer-title-wrap {{ min-width: 0; flex: 1; }}
+  .drawer-title {{ margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--brand-primary); }}
+  .drawer-key {{ font-size: 0.76rem; color: var(--on-surface-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .drawer-controls {{ display: flex; align-items: center; gap: 6px; flex-shrink: 0; }}
+  .drawer-chips {{
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px;
+    border-bottom: 1px solid var(--outline); background: var(--surface-subtle);
+  }}
+  .drawer-chips:empty {{ display: none; }}
+  .chip {{
+    background: var(--surface-card); color: var(--brand-on-primary-container);
+    border: 1px solid rgba(33, 95, 166, 0.3); border-radius: var(--brand-shape-full);
+    padding: 4px 11px; font-family: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+  }}
+  .chip:hover {{ background: var(--brand-primary-container); }}
+  .drawer-status {{
+    padding: 8px 18px; font-size: 0.82rem; font-weight: 600;
+    color: var(--warn); background: var(--warn-bg); border-bottom: 1px solid var(--warn-border);
+  }}
+  .drawer-status:empty {{ display: none; }}
+  .drawer-messages {{
+    flex: 1; overflow-y: auto; padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 12px;
+  }}
+  .msg {{
+    max-width: 92%; padding: 10px 13px; border-radius: var(--brand-shape-medium);
+    font-size: 0.9rem; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  }}
+  .msg.user {{
+    align-self: flex-end; background: var(--brand-primary); color: #ffffff;
+  }}
+  .msg.assistant {{
+    align-self: flex-start; background: var(--surface-subtle);
+    border: 1px solid var(--outline); color: var(--on-surface);
+  }}
+  .msg.error {{
+    align-self: flex-start; background: var(--danger-bg);
+    border: 1px solid var(--danger-border); color: var(--danger-text);
+  }}
+  .drawer-form {{
+    display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--outline);
+    background: var(--surface);
+  }}
+  .drawer-input {{
+    flex: 1; min-width: 0; resize: none; padding: 8px 10px;
+    border: 1px solid var(--outline); border-radius: var(--brand-shape-small);
+    font-family: inherit; font-size: 0.9rem; color: var(--on-surface); background: var(--surface-card);
+  }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>Formann Supervisor Board</h1>
-    <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Auto-refreshes every 5m</div>
+    <div class="header-right">
+      <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Auto-refreshes every 5m</div>
+      <button type="button" class="btn primary" id="ask-formann-btn" data-thread-key="general" onclick="openBoardThread('general', 'Ask Formann')">Ask Formann</button>
+    </div>
   </header>
 
   <section class="stats">
@@ -838,6 +936,29 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     </section>
   </div>
 </div>
+
+<div id="drawer-backdrop" class="drawer-backdrop" onclick="closeBoardThread()"></div>
+<aside id="board-thread-drawer" class="drawer" aria-hidden="true" aria-label="Board Thread">
+  <div class="drawer-header">
+    <div class="drawer-title-wrap">
+      <h2 id="drawer-title" class="drawer-title">Ask Formann</h2>
+      <div id="drawer-key" class="drawer-key">general</div>
+    </div>
+    <div class="drawer-controls">
+      <button type="button" class="btn small" id="drawer-reset-btn" onclick="resetBoardThread()">Reset</button>
+      <button type="button" class="btn small" id="drawer-fullscreen-btn" aria-pressed="false" onclick="toggleDrawerFullscreen()">Expand</button>
+      <button type="button" class="btn small" id="drawer-close-btn" onclick="closeBoardThread()">Close</button>
+    </div>
+  </div>
+  <div id="drawer-chips" class="drawer-chips"></div>
+  <div id="drawer-status" class="drawer-status" role="status"></div>
+  <div id="drawer-messages" class="drawer-messages"></div>
+  <form id="drawer-form" class="drawer-form" onsubmit="submitBoardMessage(event)">
+    <textarea id="drawer-input" class="drawer-input" rows="2" placeholder="Ask Formann (read-only code, skills, triage, PR review)..." required></textarea>
+    <button type="submit" class="btn primary" id="drawer-send-btn">Send</button>
+  </form>
+</aside>
+
 <script>
 function copyText(id, btn) {{
   const text = document.getElementById(id).textContent;
@@ -861,6 +982,225 @@ function fallbackCopy(text, onDone) {{
   document.body.appendChild(ta);
   ta.select();
   try {{ document.execCommand('copy'); onDone(); }} finally {{ document.body.removeChild(ta); }}
+}}
+
+let activeThreadKey = 'general';
+let threadStreaming = false;
+
+function setDrawerStatus(text) {{
+  const el = document.getElementById('drawer-status');
+  if (el) el.textContent = text || '';
+}}
+
+function appendMessageBubble(role, text) {{
+  const list = document.getElementById('drawer-messages');
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.textContent = text || '';
+  list.appendChild(div);
+  list.scrollTop = list.scrollHeight;
+  return div;
+}}
+
+function renderThreadMessages(messages) {{
+  const list = document.getElementById('drawer-messages');
+  list.textContent = '';
+  if (!messages || !messages.length) {{
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No messages yet. Pick a quick action or ask Formann below.';
+    list.appendChild(empty);
+    return;
+  }}
+  for (const m of messages) {{
+    appendMessageBubble(m.role === 'user' ? 'user' : 'assistant', m.text || '');
+  }}
+}}
+
+function renderThreadChips(chips) {{
+  const box = document.getElementById('drawer-chips');
+  box.textContent = '';
+  for (const c of (chips || [])) {{
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip';
+    btn.textContent = c.label || '';
+    btn.addEventListener('click', () => sendBoardMessage(c.prompt || c.label || ''));
+    box.appendChild(btn);
+  }}
+}}
+
+function openBoardThreadFromEl(el) {{
+  const key = el.getAttribute('data-thread-key') || 'general';
+  const title = el.getAttribute('data-thread-title') || key;
+  openBoardThread(key, title);
+}}
+
+async function openBoardThread(key, title) {{
+  activeThreadKey = key || 'general';
+  const drawer = document.getElementById('board-thread-drawer');
+  const backdrop = document.getElementById('drawer-backdrop');
+  document.getElementById('drawer-title').textContent = title || activeThreadKey;
+  document.getElementById('drawer-key').textContent = activeThreadKey;
+  setDrawerStatus('');
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop.classList.add('open');
+  try {{
+    const resp = await fetch('/api/threads/' + encodeURIComponent(activeThreadKey));
+    const data = await resp.json();
+    if (!resp.ok) {{
+      setDrawerStatus(data.error || ('Failed to load thread (' + resp.status + ')'));
+      return;
+    }}
+    if (data.title) document.getElementById('drawer-title').textContent = data.title;
+    renderThreadMessages(data.messages || []);
+    renderThreadChips(data.chips || []);
+  }} catch (err) {{
+    setDrawerStatus('Unable to load Board Thread: ' + String(err));
+  }}
+}}
+
+function closeBoardThread() {{
+  const drawer = document.getElementById('board-thread-drawer');
+  const backdrop = document.getElementById('drawer-backdrop');
+  drawer.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.classList.remove('open');
+}}
+
+function toggleDrawerFullscreen() {{
+  const drawer = document.getElementById('board-thread-drawer');
+  const btn = document.getElementById('drawer-fullscreen-btn');
+  const isFull = drawer.classList.toggle('fullscreen');
+  btn.textContent = isFull ? 'Collapse' : 'Expand';
+  btn.setAttribute('aria-pressed', isFull ? 'true' : 'false');
+}}
+
+async function resetBoardThread() {{
+  setDrawerStatus('');
+  try {{
+    const resp = await fetch('/api/threads/' + encodeURIComponent(activeThreadKey) + '/reset', {{
+      method: 'POST',
+    }});
+    const data = await resp.json();
+    if (resp.status === 409) {{
+      setDrawerStatus(data.error || 'Thread is currently busy');
+      return;
+    }}
+    if (!resp.ok) {{
+      setDrawerStatus(data.error || ('Failed to reset thread (' + resp.status + ')'));
+      return;
+    }}
+    renderThreadMessages(data.messages || []);
+    renderThreadChips(data.chips || []);
+  }} catch (err) {{
+    setDrawerStatus('Unable to reset thread: ' + String(err));
+  }}
+}}
+
+async function refreshBoardCards() {{
+  try {{
+    const resp = await fetch('/?t=' + Date.now(), {{ cache: 'no-store' }});
+    if (!resp.ok) return;
+    const htmlText = await resp.text();
+    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const newStats = doc.querySelector('.stats');
+    const curStats = document.querySelector('.stats');
+    if (newStats && curStats) curStats.replaceWith(newStats);
+    const newGrid = doc.querySelector('.grid');
+    const curGrid = document.querySelector('.grid');
+    if (newGrid && curGrid) curGrid.replaceWith(newGrid);
+  }} catch (_err) {{
+    // Best-effort in-place refresh; page meta-refresh still catches up
+  }}
+}}
+
+function submitBoardMessage(ev) {{
+  ev.preventDefault();
+  const input = document.getElementById('drawer-input');
+  const text = (input.value || '').trim();
+  if (!text) return;
+  input.value = '';
+  sendBoardMessage(text);
+}}
+
+async function sendBoardMessage(text) {{
+  const cleaned = (text || '').trim();
+  if (!cleaned || threadStreaming) return;
+  threadStreaming = true;
+  setDrawerStatus('');
+  const list = document.getElementById('drawer-messages');
+  if (list.firstElementChild && list.firstElementChild.classList.contains('empty')) {{
+    list.textContent = '';
+  }}
+  const userBubble = appendMessageBubble('user', cleaned);
+  const assistantBubble = appendMessageBubble('assistant', '');
+  const sendBtn = document.getElementById('drawer-send-btn');
+  sendBtn.disabled = true;
+
+  try {{
+    const resp = await fetch('/api/threads/' + encodeURIComponent(activeThreadKey) + '/messages', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ text: cleaned }}),
+    }});
+    if (!resp.ok) {{
+      let errMsg = 'Request failed (' + resp.status + ')';
+      try {{
+        const errData = await resp.json();
+        if (errData && errData.error) errMsg = errData.error;
+      }} catch (_e) {{}}
+      if (resp.status === 409) {{
+        userBubble.remove();
+        assistantBubble.remove();
+        setDrawerStatus(errMsg);
+        return;
+      }}
+      assistantBubble.className = 'msg error';
+      assistantBubble.textContent = errMsg;
+      setDrawerStatus(errMsg);
+      return;
+    }}
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {{
+      const {{ value, done }} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {{ stream: true }});
+      const frames = buffer.split('\\n\\n');
+      buffer = frames.pop() || '';
+      for (const frame of frames) {{
+        let evName = 'message';
+        let dataStr = '';
+        for (const line of frame.split('\\n')) {{
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }}
+        if (!dataStr) continue;
+        let payload = {{}};
+        try {{ payload = JSON.parse(dataStr); }} catch (_e) {{}}
+        if (evName === 'delta' && payload.text) {{
+          assistantBubble.textContent += payload.text;
+          list.scrollTop = list.scrollHeight;
+        }} else if (evName === 'done') {{
+          refreshBoardCards();
+        }} else if (evName === 'error') {{
+          assistantBubble.className = 'msg error';
+          assistantBubble.textContent = payload.error || 'Stream error';
+          setDrawerStatus(payload.error || 'Stream error');
+        }}
+      }}
+    }}
+  }} catch (err) {{
+    assistantBubble.className = 'msg error';
+    assistantBubble.textContent = 'Connection error: ' + String(err);
+  }} finally {{
+    threadStreaming = false;
+    sendBtn.disabled = false;
+  }}
 }}
 </script>
 </body>

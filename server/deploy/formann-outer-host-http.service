@@ -1,0 +1,15 @@
+[Unit]
+Description=Formann Outer Host HTTP server (Board, MCP & Board Threads)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/formann/outer-host.env
+EnvironmentFile=-%h/.config/formann-watchdog/munin.env
+ExecStart=%h/.local/bin/formann-outer-host-http.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

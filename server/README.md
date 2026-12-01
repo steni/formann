@@ -7,9 +7,14 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
 
 - **`server/core/verbs.py`** — Abstract Verb Protocols (`ForgeBinding`,
   `BoardNotifierBinding`, `ProposalInboxBinding`, `SkillsBinding`,
-  `DiagnosticProvider`, `OuterHostBindings`) and immutable domain dataclasses
-  (`BoardState`, `PullRequestRef`, `IssueRef`, `HealthAlert`,
-  `AutoMergedReceipt`, `DiagnosisResult`).
+  `DiagnosticProvider`, `ChatBinding`, `OuterHostBindings`) and immutable domain
+  dataclasses (`BoardState`, `PullRequestRef`, `IssueRef`, `HealthAlert`,
+  `AutoMergedReceipt`, `DiagnosisResult`, `BoardThread`, `ChatMessage`,
+  `ChatStreamEvent`, `QuickActionChip`, `ThreadContext`).
+- **`server/core/chat_policy.py`** — Pure, zero-I/O `ChatPolicy` validating
+  Board Thread keys against the strict allowlist (`general`, `issue:<N>`,
+  `pr:<N>`, `runner:<host>`), building thread context and quick-action chips,
+  and enforcing `DISALLOWED_CHAT_TOOLS = ("Edit", "Write", "NotebookEdit")`.
 - **`server/core/policy.py`** — Pure, zero-I/O RADAR Policy Engine
   (`evaluate_tier` / `evaluateTier`, `detect_tier2_paths`,
   `scan_diff_anti_gaming`, `TrustConfig`, `TierEvaluation`). Classifies PRs
@@ -26,14 +31,23 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   (`surface_for_human`), deterministic `collect_runner_health` (zero LLM
   tokens), atomic XSS-safe `render_board_html` / `write_board_html`, alert
   cooldown deduplication, weekday pre-lunch window, and 1-line Slack nudges.
-- **`server/deploy/`** — Portable `systemd` user service/timer and
-  `install-systemd.sh` for `smia` with safe `git pull --ff-only` self-updating
-  preserving `~/.config/formann/outer-host.env`.
+- **`server/deploy/`** — Portable `systemd` user tick service/timer
+  (`formann-outer-host.service`, `formann-outer-host.timer`), Tailscale-bound
+  HTTP service (`formann-outer-host-http.service`, `formann-outer-host-http.sh`),
+  and `install-systemd.sh` for `smia` with safe `git pull --ff-only`
+  self-updating preserving `~/.config/formann/outer-host.env`.
+- **`server/bindings/board_chat.py`** — `BoardChatBinding` realizing
+  `ChatBinding` with atomic per-thread history + `claude` `session_id`
+  persistence, non-blocking per-thread busy lock (`ThreadBusyError` -> HTTP
+  `409`), thread Reset, post-turn Board refresh callback, injectable streaming
+  CLI runner enforcing `--disallowed-tools Edit,Write,NotebookEdit`, and zero
+  tokens when idle.
 - **`server/bindings/mcp_skills.py`** — `McpSkillsBinding` realizing
   `serve_skills` (`io.modelcontextprotocol/skills`, SEP-2640: `skills/list` +
   `resources/read` progressive disclosure), `serve_stdio`, and
   Tailscale/localhost-only `create_http_server` (`validate_bind_host` refuses
-  `0.0.0.0` and public IPs).
+  `0.0.0.0` and public IPs) hosting the Board, `/mcp`, and Board Thread
+  `/api/threads/<key>` HTTP/SSE endpoints.
 - **`server/bindings/diagnosis.py`** — `BoundedDiagnosisProvider` and
   `DiagnosisCache` implementing bounded 1-shot read-only diagnosis for unknown
   runner stops (0 LLM tokens on healthy/known failures, cached per `run_id`,
@@ -42,8 +56,10 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   Strict `BeastProposal` schema validator and `BeastInboxBinding` realizing
   `ingest_proposal` (idempotency-key dedup, `max_proposals_per_run = 3`,
   strictly `formann:status:needs-triage` only, never touching `framework/inbox.md`).
-- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve`, `mcp-stdio`,
-  `ingest`).
+- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve` with
+  `--repo`/`FORMANN_REPO`, `--chat-workdir`/`FORMANN_CHAT_WORKDIR`,
+  `--threads-dir`/`FORMANN_THREADS_DIR`, `--host`/`FORMANN_BIND_HOST`,
+  `--port`/`FORMANN_BIND_PORT`, `mcp-stdio`, `ingest`).
 
 ## Primary flow
 
