@@ -31,9 +31,11 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   (`surface_for_human`), deterministic `collect_runner_health` (zero LLM
   tokens), atomic XSS-safe `render_board_html` / `write_board_html`, alert
   cooldown deduplication, weekday pre-lunch window, and 1-line Slack nudges.
-- **`server/deploy/`** — Portable `systemd` user service/timer and
-  `install-systemd.sh` for `smia` with safe `git pull --ff-only` self-updating
-  preserving `~/.config/formann/outer-host.env`.
+- **`server/deploy/`** — Portable `systemd` user tick service/timer
+  (`formann-outer-host.service`, `formann-outer-host.timer`), Tailscale-bound
+  HTTP service (`formann-outer-host-http.service`, `formann-outer-host-http.sh`),
+  and `install-systemd.sh` for `smia` with safe `git pull --ff-only`
+  self-updating preserving `~/.config/formann/outer-host.env`.
 - **`server/bindings/board_chat.py`** — `BoardChatBinding` realizing
   `ChatBinding` with atomic per-thread history + `claude` `session_id`
   persistence, non-blocking per-thread busy lock (`ThreadBusyError` -> HTTP
@@ -54,8 +56,10 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   Strict `BeastProposal` schema validator and `BeastInboxBinding` realizing
   `ingest_proposal` (idempotency-key dedup, `max_proposals_per_run = 3`,
   strictly `formann:status:needs-triage` only, never touching `framework/inbox.md`).
-- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve`, `mcp-stdio`,
-  `ingest`).
+- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve` with
+  `--repo`/`FORMANN_REPO`, `--chat-workdir`/`FORMANN_CHAT_WORKDIR`,
+  `--threads-dir`/`FORMANN_THREADS_DIR`, `--host`/`FORMANN_BIND_HOST`,
+  `--port`/`FORMANN_BIND_PORT`, `mcp-stdio`, `ingest`).
 
 ## Primary flow
 
