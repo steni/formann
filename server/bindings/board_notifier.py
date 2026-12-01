@@ -379,6 +379,134 @@ def collect_runner_health(
 collectRunnerHealth = collect_runner_health
 
 
+GhApiRunner = Callable[[list[str]], tuple[int, str, str]]
+
+
+def _default_gh_api_runner(args: list[str]) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        return p.returncode, p.stdout, p.stderr
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        return 127, "", str(exc)
+
+
+def _parse_claim_commit_message(message: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in (message or "").splitlines():
+        if ": " in line:
+            k, v = line.split(": ", 1)
+            key = k.strip().lower()
+            if key in {"machine", "run", "formann", "heartbeat"}:
+                fields[key] = v.strip()
+    return fields
+
+
+def collect_remote_claim_runners(
+    repo: str,
+    *,
+    now_utc: dt.datetime | None = None,
+    stale_after_seconds: int = 1800,
+    gh_runner: GhApiRunner = _default_gh_api_runner,
+) -> list[RunnerStatus]:
+    """Read active `refs/formann/claims/*` from GitHub so ANY claim-holding runner appears on the Board."""
+    if not repo:
+        return []
+    rc, stdout, _ = gh_runner(["api", f"repos/{repo}/git/matching-refs/formann/claims/"])
+    if rc != 0 or not stdout.strip():
+        return []
+    try:
+        refs = json.loads(stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(refs, list):
+        return []
+
+    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    prefix = "refs/formann/claims/"
+    claimed: list[RunnerStatus] = []
+
+    for item in refs:
+        if not isinstance(item, dict):
+            continue
+        ref_name = str(item.get("ref") or "")
+        if not ref_name.startswith(prefix):
+            continue
+        feature = ref_name[len(prefix) :].strip()
+        sha = str((item.get("object") or {}).get("sha") or "").strip()
+        if not feature or not sha:
+            continue
+
+        c_rc, c_out, _ = gh_runner(["api", f"repos/{repo}/git/commits/{sha}"])
+        if c_rc != 0 or not c_out.strip():
+            continue
+        try:
+            commit_obj = json.loads(c_out)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(commit_obj, dict):
+            continue
+
+        fields = _parse_claim_commit_message(str(commit_obj.get("message") or ""))
+        machine = fields.get("machine") or "unknown-runner"
+        hb_raw = fields.get("heartbeat") or ""
+        elapsed_mins: int | None = None
+        is_stale = False
+        if hb_raw:
+            try:
+                hb_dt = dt.datetime.fromisoformat(hb_raw.replace("Z", "+00:00"))
+                age_secs = max(0.0, (now - hb_dt).total_seconds())
+                elapsed_mins = int(age_secs // 60)
+                is_stale = age_secs >= stale_after_seconds
+            except ValueError:
+                pass
+
+        claimed.append(
+            RunnerStatus(
+                host=machine,
+                state="working",
+                feature=feature,
+                stage="claim stale" if is_stale else "claimed",
+                elapsed_minutes=elapsed_mins,
+                detail="Remote claim on origin",
+            )
+        )
+
+    return claimed
+
+
+def merge_runner_statuses(
+    probed: Sequence[RunnerStatus],
+    remote_claims: Sequence[RunnerStatus],
+) -> list[RunnerStatus]:
+    """Merge SSH-probed runners with universal `refs/formann/claims/*` holders."""
+    claims_by_host: dict[str, RunnerStatus] = {c.host.lower(): c for c in remote_claims}
+    merged: list[RunnerStatus] = []
+    seen_hosts: set[str] = set()
+
+    for r in probed:
+        key = r.host.lower()
+        seen_hosts.add(key)
+        claim = claims_by_host.get(key)
+        if claim is not None and r.state == "working" and not r.feature and claim.feature:
+            merged.append(replace(r, feature=claim.feature))
+        else:
+            merged.append(r)
+
+    for c in remote_claims:
+        key = c.host.lower()
+        if key not in seen_hosts:
+            seen_hosts.add(key)
+            merged.append(c)
+
+    return merged
+
+
 def filter_new_alerts(
     alerts: Sequence[HealthAlert],
     state: dict[str, Any],

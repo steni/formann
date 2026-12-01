@@ -35,6 +35,8 @@ Triage exists to resolve open questions so the issue can leave with a decided ty
 
 `AFK + ready-for-agent` is the common exit. `HITL + ready-for-agent` is also common — agent runs the work, gates with the maintainer at decision points. `ready-for-human` is rare.
 
+Optional **runner pinning**: if the maintainer asks for a specific runner host or non-Claude agent (e.g. "run this on smia", "pin to antigravity", or "I'll run this manually"), add a `formann:runner:<target>` label (such as `formann:runner:smia`, `formann:runner:omumu.local`, or `formann:runner:manual`) to the issue or feature parent. AFK runners skip any issue whose `formann:runner:<target>` does not match their own machine name.
+
 ## Invocation
 
 The maintainer invokes `/triage` and describes what they want in natural language. Interpret the request and act. Examples:

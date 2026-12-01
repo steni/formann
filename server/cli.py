@@ -24,7 +24,9 @@ from server.bindings.beast_inbox import BeastInboxBinding
 from server.bindings.board_chat import BoardChatBinding
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
+    collect_remote_claim_runners,
     collect_runner_health_and_status,
+    merge_runner_statuses,
     parse_hosts_spec,
     read_board_state_json,
     render_active_runners_card_html,
@@ -129,11 +131,12 @@ def _make_fast_board_refresh(args: argparse.Namespace) -> Callable[[str], None]:
             ),
             trust_config=trust_config_from_env(),
         )
-        alerts, runners = (
+        alerts, probed_runners = (
             collect_runner_health_and_status(parse_hosts_spec(args.hosts))
             if args.hosts
             else ([], [])
         )
+        runners = merge_runner_statuses(probed_runners, collect_remote_claim_runners(args.repo))
         orch.run_tick(
             alerts=alerts,
             runners=runners,
@@ -149,7 +152,7 @@ def _make_cached_runners_provider(
     ttl_seconds: float = 10.0,
 ) -> Callable[[], str] | None:
     hosts = parse_hosts_spec(args.hosts)
-    if not hosts:
+    if not hosts and not args.repo:
         return None
     lock = threading.Lock()
     cache: dict[str, object] = {"ts": 0.0, "html": ""}
@@ -159,7 +162,8 @@ def _make_cached_runners_provider(
         with lock:
             if now - float(cache["ts"]) < ttl_seconds and cache["html"]:
                 return str(cache["html"])
-        _, runners = collect_runner_health_and_status(hosts)
+        _, probed = collect_runner_health_and_status(hosts) if hosts else ([], [])
+        runners = merge_runner_statuses(probed, collect_remote_claim_runners(args.repo))
         rendered = render_active_runners_card_html(runners, args.repo)
         with lock:
             cache["ts"] = time.monotonic()
@@ -269,11 +273,12 @@ def main(argv: list[str] | None = None) -> int:
             ),
             trust_config=trust_config_from_env(),
         )
-        alerts, runners = (
+        alerts, probed_runners = (
             collect_runner_health_and_status(parse_hosts_spec(args.hosts))
             if args.hosts
             else ([], [])
         )
+        runners = merge_runner_statuses(probed_runners, collect_remote_claim_runners(args.repo))
         out = orch.run_tick(
             alerts=alerts,
             runners=runners,

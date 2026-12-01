@@ -104,6 +104,11 @@ _graphql() {
 }
 
 
+# This runner's machine name (lowercased) for optional `formann:runner:<target>`
+# pin matching. Matches `claim_machine()` in `framework/runner/claim.sh`.
+_this_runner_raw="${RUNNER_MACHINE:-$(hostname 2>/dev/null || uname -n)}"
+_this_runner="$(printf '%s' "$_this_runner_raw" | tr '[:upper:]' '[:lower:]')"
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # --list mode
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -245,8 +250,11 @@ if [ "$1" = "--eligible-features" ]; then
         -F cursor="$_cursor" -f query="$_eligible_query")"
     fi
 
-    if ! _page_roots="$(printf '%s' "$_resp" | jq -c '
+    if ! _page_roots="$(printf '%s' "$_resp" | jq -c --arg runner "$_this_runner" '
       def has_label($n): any(.labels.nodes[]?; .name == $n);
+      def runner_pin:
+        ([ .labels.nodes[]?.name | select(startswith("formann:runner:"))
+           | ltrimstr("formann:runner:") | ascii_downcase ] | first) // "";
       def slugs: [ .labels.nodes[]?.name | select(startswith("formann:slug:"))
                    | ltrimstr("formann:slug:") ];
       if (.data.repository.issues.nodes | type) != "array" then error("no issues") else . end
@@ -260,6 +268,8 @@ if [ "$1" = "--eligible-features" ]; then
             $i )
         | select((slugs | length) > 0)
         | . as $root
+        | (($i | runner_pin) | if . != "" then . else ($root | runner_pin) end) as $pin
+        | select($pin == "" or $pin == $runner)
         | select(all($i.blockedBy.nodes[]?;
             .state == "CLOSED" and .stateReason == "COMPLETED"
             and (.number == $root.number or ((.parent // {}).number == $root.number))))
@@ -385,8 +395,11 @@ _nums=()
 _statuses=()
 _categories=()
 _types=()
+_runners=()
 _blocked_flat=()   # all blocked_by refs across all issues, concatenated
 _blocked_counts=() # number of blocked_by refs for each issue
+
+_parent_runner="$(printf '%s' "$_parents" | jq -r '[.[0].labels.nodes[]?.name | select(startswith("formann:runner:")) | ltrimstr("formann:runner:") | ascii_downcase] | first // ""')"
 
 _done_nums=""  # space-delimited list of done issue numbers (for eligibility)
 
@@ -418,6 +431,13 @@ if [ -n "$_issue_json" ]; then
       *)    _type="$_type_raw" ;;
     esac
 
+    # Derive optional runner pin (`formann:runner:<target>`), inheriting from parent if unset.
+    _runner_raw="$(printf '%s' "$_label_names" | (grep '^formann:runner:' || true) | head -1 | sed 's/^formann:runner://')"
+    _runner_pin="$(printf '%s' "$_runner_raw" | tr '[:upper:]' '[:lower:]')"
+    if [ -z "$_runner_pin" ]; then
+      _runner_pin="$_parent_runner"
+    fi
+
     # Extract #N blocker refs from the native blockedBy connection.
     _refs_text="$(printf '%s' "$_sub" | jq -r '.blockedBy.nodes[]?.number | "#" + tostring')"
     _ref_count=0
@@ -433,6 +453,7 @@ if [ -n "$_issue_json" ]; then
     _statuses[${#_statuses[@]}]="$_status"
     _categories[${#_categories[@]}]="$_category"
     _types[${#_types[@]}]="$_type"
+    _runners[${#_runners[@]}]="$_runner_pin"
     _blocked_counts[${#_blocked_counts[@]}]="$_ref_count"
 
     if [ "$_status" = "done" ]; then
@@ -471,6 +492,7 @@ for (( _i=0; _i < _issue_count; _i++ )); do
   _status="${_statuses[$_i]}"
   _category="${_categories[$_i]}"
   _type="${_types[$_i]}"
+  _runner_pin="${_runners[$_i]}"
   _count="${_blocked_counts[$_i]}"
 
   # Collect this issue's blocked_by refs.
@@ -483,14 +505,16 @@ for (( _i=0; _i < _issue_count; _i++ )); do
   # Compute eligibility.
   _eligible="false"
   if [ "$_feature_open" = "true" ] && [ "$_status" = "ready-for-agent" ] && [ "$_type" = "AFK" ]; then
-    _eligible="true"
-    for _ref in "${_this_refs[@]+"${_this_refs[@]}"}"; do
-      _bnum="${_ref#\#}"  # strip leading #
-      if ! _is_known_num "$_bnum" || ! _is_done_num "$_bnum"; then
-        _eligible="false"
-        break
-      fi
-    done
+    if [ -z "$_runner_pin" ] || [ "$_runner_pin" = "$_this_runner" ]; then
+      _eligible="true"
+      for _ref in "${_this_refs[@]+"${_this_refs[@]}"}"; do
+        _bnum="${_ref#\#}"  # strip leading #
+        if ! _is_known_num "$_bnum" || ! _is_done_num "$_bnum"; then
+          _eligible="false"
+          break
+        fi
+      done
+    fi
   fi
 
   # Emit issue JSON object.

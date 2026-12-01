@@ -12,11 +12,13 @@ from pathlib import Path
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
     RunnerHostSpec,
+    collect_remote_claim_runners,
     collect_runner_health,
     collect_runner_health_and_status,
     collectRunnerHealth,
     filter_new_alerts,
     format_slack_nudge,
+    merge_runner_statuses,
     render_board_html,
     renderBoardHtml,
     should_send_daily_nudge,
@@ -150,6 +152,65 @@ class TestBoardNotifierBinding(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout.strip(), "guided-conversations")
+
+    def test_remote_claim_runners_and_merge_includes_non_ssh_hosts(self) -> None:
+        import json
+
+        refs_payload = json.dumps(
+            [
+                {"ref": "refs/formann/claims/skills-over-mcp", "object": {"sha": "sha-smia"}},
+                {"ref": "refs/formann/claims/guided-conversations", "object": {"sha": "sha-mac"}},
+            ]
+        )
+        commits = {
+            "sha-smia": json.dumps(
+                {
+                    "message": (
+                        "formann claim\n\n"
+                        "machine: smia\n"
+                        "run: 20261201-1400\n"
+                        "formann: abc123\n"
+                        "heartbeat: 2026-12-01T15:50:00Z\n"
+                    )
+                }
+            ),
+            "sha-mac": json.dumps(
+                {
+                    "message": (
+                        "formann claim\n\n"
+                        "machine: GLT-C1K9D7HQT0.local\n"
+                        "run: manual-agent\n"
+                        "formann: abc123\n"
+                        "heartbeat: 2026-12-01T15:55:00Z\n"
+                    )
+                }
+            ),
+        }
+
+        def fake_gh(args: list[str]) -> tuple[int, str, str]:
+            endpoint = args[-1]
+            if endpoint.endswith("matching-refs/formann/claims/"):
+                return 0, refs_payload, ""
+            sha = endpoint.rsplit("/", 1)[-1]
+            return 0, commits[sha], ""
+
+        now = dt.datetime(2026, 12, 1, 16, 0, tzinfo=dt.timezone.utc)
+        remote = collect_remote_claim_runners("omumuas/omumu", now_utc=now, gh_runner=fake_gh)
+        self.assertEqual(len(remote), 2)
+        by_host = {r.host: r for r in remote}
+        self.assertEqual(by_host["GLT-C1K9D7HQT0.local"].feature, "guided-conversations")
+        self.assertEqual(by_host["GLT-C1K9D7HQT0.local"].stage, "claimed")
+        self.assertEqual(by_host["GLT-C1K9D7HQT0.local"].elapsed_minutes, 5)
+
+        probed = [
+            RunnerStatus(host="smia", state="working", feature="skills-over-mcp", issue_ref="#2496", stage="implement", elapsed_minutes=7),
+            RunnerStatus(host="omumu.local", state="idle", detail="Alive — watching queue"),
+        ]
+        merged = merge_runner_statuses(probed, remote)
+        self.assertEqual([r.host for r in merged], ["smia", "omumu.local", "GLT-C1K9D7HQT0.local"])
+        # Probed runner keeps its richer issue_ref/stage instead of being duplicated
+        self.assertEqual(merged[0].issue_ref, "#2496")
+        self.assertEqual(merged[2].feature, "guided-conversations")
 
     def test_render_board_html_contains_all_slots_actions_and_escapes_xss(self) -> None:
         state = BoardState(

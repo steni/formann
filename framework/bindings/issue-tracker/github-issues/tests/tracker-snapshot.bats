@@ -717,3 +717,80 @@ _as_eligible_features_response() {
   # The fixture set has both answers; make sure the loop really ran over them.
   [ "$checked" -ge 7 ]
 }
+
+@test "--eligible-features: formann:runner:<target> pins feature to matching host and skips others" {
+  export FIXTURE_RESPONSES_DIR="$BATS_TEST_TMPDIR/any-runner-pin"
+  _any_page "[$(_ready_node 11 afk "$_feature_parent" '[]' '[{"name":"formann:runner:smia"}]'),$(_ready_node 31 afk "$_beta_parent" '[]' '[{"name":"formann:runner:manual"}]'),$(_ready_node 41 afk "$_gamma_parent" '[]')]"
+
+  RUNNER_MACHINE=smia run "$TRACKER_SNAPSHOT" --eligible-features
+  assert_success
+  assert_output '["alpha","gamma"]'
+
+  RUNNER_MACHINE=omumu.local run "$TRACKER_SNAPSHOT" --eligible-features
+  assert_success
+  assert_output '["gamma"]'
+}
+
+@test "slug mode: formann:runner:<target> marks issue eligible only on matching RUNNER_MACHINE" {
+  export FIXTURE_RESPONSES_DIR="$BATS_TEST_TMPDIR/slug-runner-pin"
+  mkdir -p "$FIXTURE_RESPONSES_DIR"
+  cat >"$FIXTURE_RESPONSES_DIR/graphql-response.json" <<'JSON'
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 10,
+            "state": "OPEN",
+            "stateReason": null,
+            "labels": { "nodes": [ { "name": "formann:feature" }, { "name": "formann:slug:alpha" } ] },
+            "blockedBy": { "nodes": [] },
+            "subIssues": {
+              "nodes": [
+                {
+                  "number": 11,
+                  "state": "OPEN",
+                  "stateReason": null,
+                  "labels": {
+                    "nodes": [
+                      { "name": "formann:status:ready-for-agent" },
+                      { "name": "formann:category:enhancement" },
+                      { "name": "formann:type:afk" },
+                      { "name": "formann:runner:smia" }
+                    ]
+                  },
+                  "blockedBy": { "nodes": [] }
+                },
+                {
+                  "number": 12,
+                  "state": "OPEN",
+                  "stateReason": null,
+                  "labels": {
+                    "nodes": [
+                      { "name": "formann:status:ready-for-agent" },
+                      { "name": "formann:category:enhancement" },
+                      { "name": "formann:type:afk" },
+                      { "name": "formann:runner:antigravity" }
+                    ]
+                  },
+                  "blockedBy": { "nodes": [] }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+JSON
+
+  RUNNER_MACHINE=smia run "$TRACKER_SNAPSHOT" alpha
+  assert_success
+  [ "$(printf '%s\n' "$output" | jq -c '[.issues[] | [.ref, .eligible]]')" = '[["#11",true],["#12",false]]' ]
+
+  RUNNER_MACHINE=omumu.local run "$TRACKER_SNAPSHOT" alpha
+  assert_success
+  [ "$(printf '%s\n' "$output" | jq -c '[.issues[] | [.ref, .eligible]]')" = '[["#11",false],["#12",false]]' ]
+}
