@@ -698,7 +698,9 @@ class TestOuterHostCliAndDeploy(unittest.TestCase):
 
             http_script = tmp_path / "bin" / "formann-outer-host-http.sh"
             self.assertTrue(http_script.is_file())
-            self.assertIn("python3 -m server.cli serve", http_script.read_text(encoding="utf-8"))
+            http_script_text = http_script.read_text(encoding="utf-8")
+            self.assertIn("python3 -m server.cli serve", http_script_text)
+            self.assertIn("$HOME/.local/bin", http_script_text)
 
         # Case 2: fresh install creates default outer-host.env with threads & bind defaults
         with tempfile.TemporaryDirectory() as tmp:

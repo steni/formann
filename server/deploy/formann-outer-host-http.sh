@@ -5,5 +5,6 @@ set -euo pipefail
 
 FORMANN_DIR="${FORMANN_DIR:-$HOME/code/formann}"
 
+export PATH="$HOME/.local/bin:$PATH"
 export PYTHONPATH="$FORMANN_DIR${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m server.cli serve "$@"

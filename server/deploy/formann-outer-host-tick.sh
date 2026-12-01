@@ -10,5 +10,6 @@ if [ -d "$FORMANN_DIR/.git" ]; then
   git -C "$FORMANN_DIR" pull --ff-only --quiet || true
 fi
 
+export PATH="$HOME/.local/bin:$PATH"
 export PYTHONPATH="$FORMANN_DIR${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 -m server.cli tick "$@"
