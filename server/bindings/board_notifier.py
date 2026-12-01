@@ -1,0 +1,786 @@
+"""Board & Notifier Binding (`surface_for_human`) and deterministic runner health checks (#53).
+
+Graduates the second-brain watchdog prototype into `steni/formann/server/`:
+  - Deterministic runner health checks (zero LLM tokens): runner liveness,
+    stalled dispatches, abort markers, repeated-failure stop rule (>= 2),
+    and unknown stop detection.
+  - Atomic, self-contained, auto-refreshing HTML Board with strict XSS escaping,
+    Returned-to-Human cards, 1-click Copy Batch Merge, Tier-2 reason pills,
+    Auto-Merged Today receipt, and 1-click Copy `/triage #<n>`.
+  - Concise 1-line deduplicated Slack nudges linking to the Board (silent on
+    healthy runs; fires only on urgent interrupts or the weekday pre-lunch window).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Sequence
+from zoneinfo import ZoneInfo
+
+from server.core.verbs import BoardState, HealthAlert
+
+
+HOST_PROBE_SCRIPT = r"""
+set -u
+STATE_DIR="$1"
+STALL_SECS="$2"
+NOW="$(date +%s)"
+
+if pgrep -f 'run-the-queue' >/dev/null 2>&1; then
+  echo "ALIVE=1"
+else
+  echo "ALIVE=0"
+fi
+
+if [ ! -d "$STATE_DIR" ]; then
+  echo "STATE_MISSING=1"
+  exit 0
+fi
+echo "STATE_MISSING=0"
+
+if [ -d "$STATE_DIR/aborted" ]; then
+  find "$STATE_DIR/aborted" -type f 2>/dev/null | while read -r f; do
+    rel="${f#$STATE_DIR/aborted/}"
+    echo "ABORT=$rel"
+  done
+fi
+
+if pgrep -f 'claude' >/dev/null 2>&1; then
+  newest=""
+  for f in $(ls -t "$STATE_DIR"/runs/*/*/*.stdout.jsonl 2>/dev/null | head -10); do
+    rundir="$(dirname "$(dirname "$f")")"
+    if [ ! -f "$rundir/SUMMARY.md" ]; then
+      newest="$f"
+      break
+    fi
+  done
+  if [ -n "$newest" ] && [ -f "$newest" ]; then
+    mtime="$(stat -c %Y "$newest" 2>/dev/null || stat -f %m "$newest" 2>/dev/null || echo "$NOW")"
+    age=$(( NOW - mtime ))
+    echo "INFLIGHT_FILE=$newest"
+    echo "INFLIGHT_AGE=$age"
+  fi
+fi
+
+for sp in $(ls -dt "$STATE_DIR"/runs/*/SUMMARY.md 2>/dev/null | head -3); do
+  rid="$(basename "$(dirname "$sp")")"
+  awk -v rid="$rid" -F'|' '
+    /^\|[ ]*#[0-9]+[ ]*\|/ {
+      ref=$2; out=$3;
+      gsub(/^[ \t]+|[ \t]+$/,"",ref);
+      gsub(/^[ \t]+|[ \t]+$/,"",out);
+      if (out ~ /blocked|gate-failed|FAIL|aborted|exhausted|preflight-abort/) {
+        print "FAILROW=" rid "|" ref "|" out
+      }
+    }
+  ' "$sp"
+done
+"""
+
+
+@dataclass(frozen=True)
+class RunnerHostSpec:
+    label: str
+    ssh_target: str  # "local" or user@host
+    state_dir: str
+
+
+def parse_hosts_spec(spec: str) -> list[RunnerHostSpec]:
+    hosts: list[RunnerHostSpec] = []
+    for entry in (h.strip() for h in (spec or "").split(",") if h.strip()):
+        parts = entry.split("|")
+        if len(parts) == 3:
+            hosts.append(RunnerHostSpec(parts[0].strip(), parts[1].strip(), parts[2].strip()))
+    return hosts
+
+
+ProbeRunner = Callable[[RunnerHostSpec, int], tuple[int, str, str]]
+
+
+def default_probe_runner(host: RunnerHostSpec, stall_secs: int) -> tuple[int, str, str]:
+    try:
+        if host.ssh_target == "local":
+            p = subprocess.run(
+                ["bash", "-c", HOST_PROBE_SCRIPT, "_", host.state_dir, str(stall_secs)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        else:
+            p = subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=6",
+                    host.ssh_target,
+                    "bash",
+                    "-s",
+                    "--",
+                    host.state_dir,
+                    str(stall_secs),
+                ],
+                input=HOST_PROBE_SCRIPT,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"Timed out connecting to {host.ssh_target}"
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+
+
+def collect_runner_health(
+    hosts: Sequence[RunnerHostSpec],
+    *,
+    stall_minutes: int = 25,
+    probe_runner: ProbeRunner = default_probe_runner,
+) -> list[HealthAlert]:
+    """Deterministic runner health probe (zero LLM calls)."""
+    alerts: list[HealthAlert] = []
+    stall_secs = stall_minutes * 60
+
+    for host in hosts:
+        rc, stdout, stderr = probe_runner(host, stall_secs)
+        if rc == 124:
+            alerts.append(
+                HealthAlert(
+                    key=f"host:unreachable:{host.label}",
+                    severity="warn",
+                    title=f"Runner host `{host.label}` unreachable (SSH timeout)",
+                    detail=stderr or f"Timed out connecting to {host.ssh_target}",
+                    action="Check Tailscale or host power.",
+                    known_failure=True,
+                )
+            )
+            continue
+        if rc != 0:
+            alerts.append(
+                HealthAlert(
+                    key=f"host:unreachable:{host.label}",
+                    severity="warn",
+                    title=f"Runner host `{host.label}` probe failed",
+                    detail=(stderr.strip() or f"exit {rc}")[:200],
+                    action=f"Check SSH access to `{host.ssh_target}`.",
+                    known_failure=True,
+                )
+            )
+            continue
+
+        alive = False
+        state_missing = False
+        aborts: list[str] = []
+        inflight_file = ""
+        inflight_age = 0
+        fail_counts: dict[str, list[str]] = {}
+        unknown_stops: list[tuple[str, str, str]] = []
+
+        for line in stdout.splitlines():
+            if line == "ALIVE=1":
+                alive = True
+            elif line == "STATE_MISSING=1":
+                state_missing = True
+            elif line.startswith("ABORT="):
+                aborts.append(line.split("=", 1)[1])
+            elif line.startswith("INFLIGHT_FILE="):
+                inflight_file = line.split("=", 1)[1]
+            elif line.startswith("INFLIGHT_AGE="):
+                try:
+                    inflight_age = int(line.split("=", 1)[1])
+                except ValueError:
+                    inflight_age = 0
+            elif line.startswith("FAILROW="):
+                parts = line.split("=", 1)[1].split("|", 2)
+                if len(parts) == 3:
+                    rid, ref, out = parts
+                    fail_counts.setdefault(ref, []).append(f"{rid}: {out}")
+            elif line.startswith("UNKNOWN_STOP="):
+                parts = line.split("=", 1)[1].split("|", 2)
+                if len(parts) >= 2:
+                    rid = parts[0]
+                    detail = parts[1]
+                    log_tail = parts[2] if len(parts) == 3 else ""
+                    unknown_stops.append((rid, detail, log_tail))
+
+        if not alive:
+            alerts.append(
+                HealthAlert(
+                    key=f"host:runner-down:{host.label}",
+                    severity="error",
+                    title=f"Formann runner down on `{host.label}`",
+                    detail="`run-the-queue` is not running.",
+                    action=f"Restart runner on `{host.label}`.",
+                    known_failure=True,
+                )
+            )
+
+        if state_missing:
+            continue
+
+        for rel in aborts:
+            alerts.append(
+                HealthAlert(
+                    key=f"host:abort:{host.label}:{rel}",
+                    severity="warn",
+                    title=f"Abort marker parking `{rel}` on `{host.label}`",
+                    detail=f"File `{host.state_dir}/aborted/{rel}` parks this issue.",
+                    action=f"Inspect last run log, then `rm {host.state_dir}/aborted/{rel}` to resume.",
+                    known_failure=True,
+                )
+            )
+
+        if inflight_file and inflight_age >= stall_secs:
+            mins = inflight_age // 60
+            alerts.append(
+                HealthAlert(
+                    key=f"host:stalled:{host.label}:{Path(inflight_file).name}",
+                    severity="error",
+                    title=f"Stalled Formann dispatch on `{host.label}` ({mins}m silent)",
+                    detail=f"`claude` is alive, but `{inflight_file}` has no output for {mins}m.",
+                    action=f"Inspect runner log on `{host.label}`.",
+                    known_failure=True,
+                )
+            )
+
+        for ref, entries in fail_counts.items():
+            if len(entries) >= 2:
+                alerts.append(
+                    HealthAlert(
+                        key=f"host:repeat-fail:{host.label}:{ref}",
+                        severity="error",
+                        title=f"Repeated failure ({len(entries)}x) for {ref} on `{host.label}`",
+                        detail="; ".join(entries[:3]),
+                        action="Stop retrying — inspect root cause before unblocking.",
+                        known_failure=True,
+                    )
+                )
+
+        for rid, detail, log_tail in unknown_stops:
+            alerts.append(
+                HealthAlert(
+                    key=f"host:unknown-stop:{host.label}:{rid}",
+                    severity="error",
+                    title=f"Unknown runner stop on `{host.label}` ({rid})",
+                    detail=detail,
+                    action="Review 1-shot diagnosis on the Board.",
+                    run_id=rid,
+                    known_failure=False,
+                    log_tail=log_tail,
+                )
+            )
+
+    return alerts
+
+
+# Alias matching the brief's camelCase interface name
+collectRunnerHealth = collect_runner_health
+
+
+def filter_new_alerts(
+    alerts: Sequence[HealthAlert],
+    state: dict[str, Any],
+    now_ts: float,
+    *,
+    cooldown_hours: float = 6.0,
+) -> tuple[list[HealthAlert], dict[str, Any]]:
+    """Deduplicate alerts by key with cooldown; prune resolved keys immediately."""
+    notified: dict[str, float] = dict(state.get("notified") or {})
+    active_keys = {a.key for a in alerts}
+    cooldown_secs = cooldown_hours * 3600.0
+
+    to_send: list[HealthAlert] = []
+    for a in alerts:
+        last_sent = notified.get(a.key)
+        if last_sent is None or (now_ts - float(last_sent) >= cooldown_secs):
+            to_send.append(a)
+            notified[a.key] = now_ts
+
+    notified = {k: v for k, v in notified.items() if k in active_keys}
+    next_state = dict(state)
+    next_state["notified"] = notified
+    next_state["last_run"] = int(now_ts)
+    return to_send, next_state
+
+
+def should_send_daily_nudge(
+    state: dict[str, Any],
+    now_utc: dt.datetime,
+    *,
+    enabled: bool = True,
+    menu_hour: int = 11,
+    tz_name: str = "Europe/Oslo",
+) -> tuple[bool, str]:
+    """Return (due, today_iso) for once-per-weekday pre-lunch nudge window."""
+    if not enabled:
+        return False, ""
+    local_now = now_utc.astimezone(ZoneInfo(tz_name))
+    today_iso = local_now.date().isoformat()
+    if local_now.weekday() >= 5:
+        return False, today_iso
+    if local_now.hour < menu_hour:
+        return False, today_iso
+    if state.get("last_menu_date") == today_iso:
+        return False, today_iso
+    return True, today_iso
+
+
+def format_slack_nudge(
+    board_state: BoardState,
+    new_alerts: Sequence[HealthAlert] = (),
+    *,
+    board_url: str = "",
+    kind: str = "daily",
+) -> str:
+    """Render a concise 1-line Slack nudge linking to the Board (no multi-line walls of text)."""
+    link = f" — <{board_url}|Open Board>" if board_url else ""
+    if kind == "interrupt" and new_alerts:
+        first = new_alerts[0].title
+        extra = f" (+{len(new_alerts) - 1} more)" if len(new_alerts) > 1 else ""
+        return f"🚨 *Formann* ({board_state.repo}): {first}{extra}{link}"
+
+    parts: list[str] = []
+    returned_n = len(board_state.returned_to_human) + len(board_state.watchdog_errors)
+    if returned_n:
+        parts.append(f"{returned_n} returned/health")
+    if board_state.tier1_batch_ready:
+        parts.append(f"{len(board_state.tier1_batch_ready)} Tier-1 batch")
+    if board_state.auto_merged_today:
+        parts.append(f"{len(board_state.auto_merged_today)} auto-merged")
+    if board_state.tier2_human_eye:
+        parts.append(f"{len(board_state.tier2_human_eye)} Tier-2 eye")
+    if board_state.triage_priority:
+        parts.append(f"{len(board_state.triage_priority)} needs-triage")
+
+    summary = ", ".join(parts) if parts else "all green"
+    return f"📋 *Formann Board* ({board_state.repo}): {summary}{link}"
+
+
+def _esc(val: Any) -> str:
+    return html.escape(str(val or ""), quote=True)
+
+
+def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") -> str:
+    """Render a calm, zero-dependency, self-contained, XSS-safe HTML Formann Board."""
+    repo = board_state.repo
+    try:
+        ts = dt.datetime.fromisoformat(board_state.generated_at).astimezone(ZoneInfo(tz_name))
+        updated_str = ts.strftime("%Y-%m-%d %H:%M %Z")
+    except Exception:
+        updated_str = board_state.generated_at
+
+    errs = board_state.watchdog_errors
+    sec = board_state.security_issues
+    returned = board_state.returned_to_human
+    t1 = board_state.tier1_batch_ready
+    t2 = board_state.tier2_human_eye
+    auto_merged = board_state.auto_merged_today
+    prio = board_state.triage_priority
+    expl = board_state.triage_explore
+    diagnoses = board_state.diagnoses
+
+    # Slot 1: Security, Health & Returned to Human (+ bounded 1-shot diagnosis cards)
+    if not errs and not sec and not returned and not diagnoses:
+        slot1_html = '<div class="empty ok">All green — no runner errors, returned issues, or urgent security items.</div>'
+    else:
+        items: list[str] = []
+        for e in errs:
+            items.append(
+                f'<li class="row danger"><div><strong>{_esc(e.title)}</strong>'
+                f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div></li>'
+            )
+        for diag in diagnoses:
+            items.append(
+                f'<li class="row warn"><div><strong>Returned to Human — Diagnosis ({_esc(diag.run_id)})</strong>'
+                f'<div class="sub">{_esc(diag.hypothesis)} → <em>{_esc(diag.next_step)}</em></div></div>'
+                f'<span class="pill warn">1-shot diagnosis</span></li>'
+            )
+        for iss in returned:
+            diag_html = ""
+            if iss.diagnosis is not None:
+                diag_html = (
+                    f'<div class="sub">{_esc(iss.diagnosis.hypothesis)} '
+                    f'→ <em>{_esc(iss.diagnosis.next_step)}</em></div>'
+                )
+            items.append(
+                f'<li class="row warn"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'<strong>{_esc(iss.title)}</strong>{diag_html}</div>'
+                f'<span class="pill warn">Returned to Human</span></li>'
+            )
+        for iss in sec:
+            items.append(
+                f'<li class="row warn"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'<strong>{_esc(iss.title)}</strong></div><span class="pill warn">Security HITL</span></li>'
+            )
+        slot1_html = f'<ul class="list">{"".join(items)}</ul>'
+
+    # Slot 2a: Tier 1 Batch-Merge Ready + Auto-Merged Today receipt
+    if not t1:
+        t1_html = '<div class="empty">No Tier-1 PRs waiting for batch merge.</div>'
+    else:
+        batch_cmd = " && ".join(
+            f"gh pr merge {p.number} --repo {repo} --squash" for p in t1
+        )
+        t1_rows = "".join(
+            f'<li class="row"><div><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
+            f'{_esc(p.title)}</div><span class="pill ok">Proven · Tier 1</span></li>'
+            for p in t1
+        )
+        t1_html = (
+            f'<ul class="list">{t1_rows}</ul>'
+            f'<div class="cmd-box"><code id="batch-cmd">{_esc(batch_cmd)}</code>'
+            f'<button class="btn" onclick="copyText(\'batch-cmd\', this)">Copy batch merge</button></div>'
+        )
+
+    auto_merged_html = ""
+    if auto_merged:
+        am_rows = "".join(
+            f'<li class="row"><div><a href="{_esc(r.url)}" target="_blank">#{r.number}</a> '
+            f'{_esc(r.title)}</div><span class="pill ok">Auto-merged</span></li>'
+            for r in auto_merged
+        )
+        auto_merged_html = (
+            '<div class="auto-merged">'
+            f'<h3>Auto-merged today ({len(auto_merged)})</h3>'
+            f'<ul class="list">{am_rows}</ul>'
+            '</div>'
+        )
+
+    # Slot 2b: Tier 2 Human Eye
+    if not t2:
+        t2_html = '<div class="empty ok">0 Tier-2 PRs waiting on human review.</div>'
+    else:
+        t2_rows: list[str] = []
+        for p in t2:
+            badges = "".join(
+                f'<span class="pill warn">{_esc(r)}</span>' for r in p.reasons[:4]
+            )
+            t2_rows.append(
+                f'<li class="row"><div><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
+                f'{_esc(p.title)} · <a href="{_esc(p.url)}" target="_blank">Proof Card</a></div>'
+                f'<div class="pills">{badges}</div></li>'
+            )
+        t2_html = f'<ul class="list">{"".join(t2_rows)}</ul>'
+
+    draft_note = (
+        f'<div class="footnote">Draft/WIP PRs hidden from mandatory review: {board_state.draft_count}</div>'
+        if board_state.draft_count
+        else ""
+    )
+
+    # Slot 3: Spec / Triage Queue (strictly /triage #<n>, never bypassing triage)
+    if not prio:
+        prio_html = '<div class="empty ok">0 priority issues waiting — let runners stay idle.</div>'
+    else:
+        prio_rows: list[str] = []
+        for idx, iss in enumerate(prio):
+            triage_cmd = f"/triage #{iss.number}"
+            cid = f"triage-cmd-{idx}"
+            prio_rows.append(
+                f'<li class="row"><div><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
+                f'{_esc(iss.title)}</div>'
+                f'<div class="actions"><code id="{cid}" class="hidden">{_esc(triage_cmd)}</code>'
+                f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button></div></li>'
+            )
+        prio_html = f'<ul class="list">{"".join(prio_rows)}</ul>'
+
+    expl_html = ""
+    if expl:
+        e0 = expl[0]
+        expl_cmd = f"/triage #{e0.number}"
+        expl_html = (
+            '<div class="explore">'
+            f'<div><span class="pill explore-pill">EXPLORE (optional)</span> '
+            f'<a href="{_esc(e0.url)}" target="_blank">#{e0.number}</a> {_esc(e0.title)}</div>'
+            f'<code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
+            '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button>'
+            '</div>'
+        )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="300">
+<title>Formann Supervisor Board — {_esc(repo)}</title>
+<style>
+  :root {{
+    --bg: #0d1117; --card: #161b22; --border: #30363d;
+    --text: #e6edf3; --muted: #8b949e; --link: #58a6ff;
+    --ok: #238636; --ok-bg: rgba(35,134,54,.16);
+    --warn: #d29922; --warn-bg: rgba(210,153,34,.16);
+    --danger: #f85149; --danger-bg: rgba(248,81,73,.16);
+    --explore: #a371f7; --explore-bg: rgba(163,113,247,.16);
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+  }}
+  .wrap {{ max-width: 1080px; margin: 0 auto; }}
+  header {{
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+    gap: 12px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 14px;
+  }}
+  h1 {{ margin: 0; font-size: 1.4rem; }}
+  .meta {{ color: var(--muted); font-size: 0.9rem; }}
+  .stats {{
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px; margin-bottom: 20px;
+  }}
+  .stat {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; }}
+  .stat .num {{ font-size: 1.6rem; font-weight: 700; }}
+  .stat .lbl {{ color: var(--muted); font-size: 0.82rem; text-transform: uppercase; }}
+  .stat.ok .num {{ color: #3fb950; }}
+  .stat.warn .num {{ color: #e3b341; }}
+  .stat.danger .num {{ color: var(--danger); }}
+  .grid {{ display: grid; grid-template-columns: 1fr; gap: 16px; }}
+  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }}
+  .card h2 {{ margin: 0 0 12px; font-size: 1.05rem; }}
+  .card h3 {{ margin: 14px 0 8px; font-size: 0.92rem; color: #3fb950; }}
+  .list {{ list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }}
+  .row {{
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+    background: rgba(255,255,255,.02);
+  }}
+  .row.danger {{ border-color: rgba(248,81,73,.45); background: var(--danger-bg); }}
+  .row.warn {{ border-color: rgba(210,153,34,.45); background: var(--warn-bg); }}
+  a {{ color: var(--link); text-decoration: none; font-weight: 600; }}
+  a:hover {{ text-decoration: underline; }}
+  .sub {{ color: var(--muted); font-size: 0.86rem; margin-top: 2px; }}
+  .pills {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+  .pill {{ font-size: 0.76rem; padding: 3px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }}
+  .pill.ok {{ background: var(--ok-bg); color: #3fb950; border: 1px solid rgba(63,185,80,.35); }}
+  .pill.warn {{ background: var(--warn-bg); color: #e3b341; border: 1px solid rgba(227,179,65,.35); }}
+  .pill.explore-pill {{ background: var(--explore-bg); color: #d2a8ff; border: 1px solid rgba(163,113,247,.4); }}
+  .empty {{ color: var(--muted); font-size: 0.92rem; padding: 6px 2px; }}
+  .empty.ok {{ color: #3fb950; }}
+  .cmd-box {{
+    margin-top: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    background: #0b0f14; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }}
+  .cmd-box code {{ flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; color: #c9d1d9; overflow-x: auto; white-space: nowrap; }}
+  .btn {{ background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }}
+  .btn:hover {{ background: #30363d; }}
+  .btn.small {{ padding: 4px 10px; font-size: 0.78rem; }}
+  .hidden {{ display: none; }}
+  .explore {{
+    margin-top: 12px; padding: 10px 12px; border: 1px dashed rgba(163,113,247,.5);
+    border-radius: 8px; display: flex; flex-wrap: wrap; justify-content: space-between;
+    align-items: center; gap: 10px; background: rgba(163,113,247,.06);
+  }}
+  .footnote {{ margin-top: 10px; color: var(--muted); font-size: 0.84rem; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Formann Supervisor Board</h1>
+    <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Auto-refreshes every 5m</div>
+  </header>
+
+  <section class="stats">
+    <div class="stat {'danger' if (errs or sec or returned or diagnoses) else 'ok'}">
+      <div class="num">{len(errs) + len(sec) + len(returned)}</div>
+      <div class="lbl">Health &amp; Returned</div>
+    </div>
+    <div class="stat ok">
+      <div class="num">{len(t1)}</div>
+      <div class="lbl">Tier-1 Batch Merge</div>
+    </div>
+    <div class="stat {'warn' if t2 else 'ok'}">
+      <div class="num">{len(t2)}</div>
+      <div class="lbl">Tier-2 Human Eye</div>
+    </div>
+    <div class="stat">
+      <div class="num">{len(prio)}</div>
+      <div class="lbl">Needs Triage</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>[1] Security, Health &amp; Returned to Human (Tier 2)</h2>
+      {slot1_html}
+    </section>
+
+    <section class="card">
+      <h2>[2a] Tier 1 — Batch-Merge Ready ({len(t1)})</h2>
+      {t1_html}
+      {auto_merged_html}
+    </section>
+
+    <section class="card">
+      <h2>[2b] Tier 2 — Human Eye Required ({len(t2)})</h2>
+      {t2_html}
+      {draft_note}
+    </section>
+
+    <section class="card">
+      <h2>[3] Spec / Triage Queue (Formann <code>needs-triage</code>)</h2>
+      {prio_html}
+      {expl_html}
+    </section>
+  </div>
+</div>
+<script>
+function copyText(id, btn) {{
+  const text = document.getElementById(id).textContent;
+  navigator.clipboard.writeText(text).then(() => {{
+    const prev = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = prev, 1500);
+  }});
+}}
+</script>
+</body>
+</html>
+"""
+
+
+# Alias matching the brief's camelCase interface name
+renderBoardHtml = render_board_html
+
+
+def write_board_html(board_state: BoardState, out_path: Path, *, tz_name: str = "Europe/Oslo") -> Path:
+    """Atomically write the rendered HTML Board to out_path."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_path.write_text(render_board_html(board_state, tz_name=tz_name), encoding="utf-8")
+    os.replace(tmp_path, out_path)
+    return out_path
+
+
+SlackSender = Callable[[str], bool]
+
+
+def default_slack_sender(text: str) -> bool:
+    token = os.environ.get("SLACK_BOT_TOKEN", "")
+    channel = os.environ.get("SLACK_CHANNEL_ID") or os.environ.get("SLACK_STEN_USER_ID", "")
+    if not token or not channel:
+        return False
+    payload = json.dumps({"channel": channel, "text": text, "unfurl_links": False}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://slack.com/api/chat.postMessage",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=utf-8",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("ok"))
+    except urllib.error.URLError:
+        return False
+
+
+class BoardNotifierBinding:
+    """Concrete `surface_for_human` binding rendering the HTML Board and sending 1-line Slack nudges."""
+
+    def __init__(
+        self,
+        *,
+        board_path: Path,
+        state_path: Path,
+        board_url: str = "",
+        tz_name: str = "Europe/Oslo",
+        cooldown_hours: float = 6.0,
+        menu_enabled: bool = True,
+        menu_hour: int = 11,
+        slack_sender: SlackSender = default_slack_sender,
+    ) -> None:
+        self.board_path = board_path
+        self.state_path = state_path
+        self.board_url = board_url
+        self.tz_name = tz_name
+        self.cooldown_hours = cooldown_hours
+        self.menu_enabled = menu_enabled
+        self.menu_hour = menu_hour
+        self._send_slack = slack_sender
+
+    def _load_state(self) -> dict[str, Any]:
+        if self.state_path.is_file():
+            try:
+                return json.loads(self.state_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
+        return {"notified": {}}
+
+    def _save_state(self, state: dict[str, Any]) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    def surface_for_human(
+        self,
+        board_state: BoardState,
+        alerts: Sequence[HealthAlert],
+        now_utc: dt.datetime,
+    ) -> dict[str, Any]:
+        """Atomically update the HTML Board and emit at most a 1-line Slack nudge when warranted."""
+        written_path = write_board_html(board_state, self.board_path, tz_name=self.tz_name)
+        state = self._load_state()
+        now_ts = now_utc.timestamp()
+
+        new_alerts, next_state = filter_new_alerts(
+            alerts,
+            state,
+            now_ts,
+            cooldown_hours=self.cooldown_hours,
+        )
+
+        sent_messages: list[str] = []
+
+        if new_alerts:
+            msg = format_slack_nudge(
+                board_state,
+                new_alerts,
+                board_url=self.board_url,
+                kind="interrupt",
+            )
+            if self._send_slack(msg):
+                sent_messages.append(msg)
+
+        menu_due, today_iso = should_send_daily_nudge(
+            next_state,
+            now_utc,
+            enabled=self.menu_enabled,
+            menu_hour=self.menu_hour,
+            tz_name=self.tz_name,
+        )
+        if menu_due:
+            msg = format_slack_nudge(
+                board_state,
+                (),
+                board_url=self.board_url,
+                kind="daily",
+            )
+            if self._send_slack(msg):
+                sent_messages.append(msg)
+                next_state["last_menu_date"] = today_iso
+
+        self._save_state(next_state)
+        return {
+            "board_path": str(written_path),
+            "new_alert_count": len(new_alerts),
+            "slack_messages_sent": sent_messages,
+        }

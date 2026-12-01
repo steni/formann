@@ -22,6 +22,13 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   `publish_proof`, `merge_work` (refusing `TIER2_HUMAN_EYE`), PR/issue
   queries, and `needs-triage` issue creation via injectable `git`/`gh` CLI
   runner; `trust_config_from_env` (`AUTO_MERGE_TIER1` defaults to `0`).
+- **`server/bindings/board_notifier.py`** — `BoardNotifierBinding`
+  (`surface_for_human`), deterministic `collect_runner_health` (zero LLM
+  tokens), atomic XSS-safe `render_board_html` / `write_board_html`, alert
+  cooldown deduplication, weekday pre-lunch window, and 1-line Slack nudges.
+- **`server/deploy/`** — Portable `systemd` user service/timer and
+  `install-systemd.sh` for `smia` with safe `git pull --ff-only` self-updating
+  preserving `~/.config/formann/outer-host.env`.
 
 ## Primary flow
 

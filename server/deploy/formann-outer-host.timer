@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Formann Outer Host every 25 minutes on smia
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=25min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
