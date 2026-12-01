@@ -18,6 +18,7 @@ import ipaddress
 import json
 import re
 import sys
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -334,6 +335,13 @@ def _parse_message_text(body: bytes) -> str:
     return text
 
 
+def _board_mtime_ns(board_path: Path) -> int:
+    try:
+        return board_path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def dispatch_http_request(
     *,
     method: str,
@@ -357,6 +365,13 @@ def dispatch_http_request(
             )
         if clean_path == "/healthz":
             return (HTTPStatus.OK, "application/json", b'{"ok":true}')
+        if clean_path == "/api/board/events":
+            payload = json.dumps({"mtime": _board_mtime_ns(board_path)})
+            return (
+                HTTPStatus.OK,
+                "text/event-stream; charset=utf-8",
+                f"event: connected\ndata: {payload}\n\n".encode("utf-8"),
+            )
         if clean_path.startswith("/api/threads/"):
             if chat_binding is None:
                 return _json_response(
@@ -452,6 +467,36 @@ def create_http_server(
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802
+            clean_path = self.path.split("?", 1)[0]
+            if clean_path == "/api/board/events":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                last_mtime = _board_mtime_ns(board_path)
+                try:
+                    self.wfile.write(
+                        f'event: connected\ndata: {{"mtime": {last_mtime}}}\n\n'.encode("utf-8")
+                    )
+                    self.wfile.flush()
+                    ticks = 0
+                    while True:
+                        time.sleep(2.0)
+                        ticks += 1
+                        cur_mtime = _board_mtime_ns(board_path)
+                        if cur_mtime != last_mtime:
+                            last_mtime = cur_mtime
+                            self.wfile.write(
+                                f'event: board_updated\ndata: {{"mtime": {cur_mtime}}}\n\n'.encode("utf-8")
+                            )
+                            self.wfile.flush()
+                        elif ticks % 12 == 0:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+
             status, ctype, data = dispatch_http_request(
                 method="GET",
                 path=self.path,

@@ -188,7 +188,9 @@ class TestBoardNotifierBinding(unittest.TestCase):
         )
         html_out = renderBoardHtml(state)
         self.assertIn("Formann Supervisor Board", html_out)
-        self.assertIn('http-equiv="refresh"', html_out)
+        self.assertNotIn('http-equiv="refresh"', html_out)
+        self.assertIn("/api/board/events", html_out)
+        self.assertIn("refreshBoardCards", html_out)
         # All slots present
         self.assertIn("[1] Alerts, Security &amp; Returned to Human", html_out)
         self.assertIn("[2a] Tier 1 — Batch-Merge Ready", html_out)

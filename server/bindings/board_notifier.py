@@ -674,7 +674,6 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="300">
 <title>Formann Supervisor Board — {_esc(repo)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -885,7 +884,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
   <header>
     <h1>Formann Supervisor Board</h1>
     <div class="header-right">
-      <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Auto-refreshes every 5m</div>
+      <div class="meta">{_esc(repo)} · Updated {_esc(updated_str)} · Live updates</div>
       <button type="button" class="btn primary" id="ask-formann-btn" data-thread-key="general" onclick="openBoardThread('general', 'Ask Formann')">Ask Formann</button>
     </div>
   </header>
@@ -1105,6 +1104,9 @@ async function refreshBoardCards() {{
     if (!resp.ok) return;
     const htmlText = await resp.text();
     const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const newMeta = doc.querySelector('.meta');
+    const curMeta = document.querySelector('.meta');
+    if (newMeta && curMeta) curMeta.replaceWith(newMeta);
     const newStats = doc.querySelector('.stats');
     const curStats = document.querySelector('.stats');
     if (newStats && curStats) curStats.replaceWith(newStats);
@@ -1112,9 +1114,17 @@ async function refreshBoardCards() {{
     const curGrid = document.querySelector('.grid');
     if (newGrid && curGrid) curGrid.replaceWith(newGrid);
   }} catch (_err) {{
-    // Best-effort in-place refresh; page meta-refresh still catches up
+    // Best-effort in-place refresh without closing the open drawer
   }}
 }}
+
+(function subscribeBoardUpdates() {{
+  if (typeof EventSource !== 'undefined') {{
+    const es = new EventSource('/api/board/events');
+    es.addEventListener('board_updated', () => refreshBoardCards());
+  }}
+  setInterval(refreshBoardCards, 300000);
+}})();
 
 function submitBoardMessage(ev) {{
   ev.preventDefault();

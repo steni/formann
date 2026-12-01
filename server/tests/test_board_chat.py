@@ -524,6 +524,19 @@ class TestBoardChatHttpAndDrawer(unittest.TestCase):
             self.assertEqual(len(payload2["messages"]), 2)
             self.assertEqual(payload2["messages"][1]["text"], "Streamed reply!")
 
+            # GET /api/board/events -> SSE stream for live in-place Board updates
+            status_ev, ctype_ev, body_ev = dispatch_http_request(
+                method="GET",
+                path="/api/board/events",
+                body=b"",
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=chat,
+            )
+            self.assertEqual(status_ev, 200)
+            self.assertIn("text/event-stream", ctype_ev)
+            self.assertIn("event: connected", body_ev.decode("utf-8"))
+
             # POST to invalid key -> HTTP 400
             status, _, _ = dispatch_http_request(
                 method="POST",
