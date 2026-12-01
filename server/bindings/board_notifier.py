@@ -20,12 +20,12 @@ import os
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
 
-from server.core.verbs import BoardState, HealthAlert
+from server.core.verbs import AutoMergedReceipt, BoardState, HealthAlert
 
 
 HOST_PROBE_SCRIPT = r"""
@@ -737,9 +737,29 @@ class BoardNotifierBinding:
         now_utc: dt.datetime,
     ) -> dict[str, Any]:
         """Atomically update the HTML Board and emit at most a 1-line Slack nudge when warranted."""
-        written_path = write_board_html(board_state, self.board_path, tz_name=self.tz_name)
         state = self._load_state()
         now_ts = now_utc.timestamp()
+
+        # Merge persisted same-day Auto-Merged Today receipts with any newly merged PRs
+        today_local = now_utc.astimezone(ZoneInfo(self.tz_name)).date().isoformat()
+        persisted_by_date: dict[str, list[dict[str, Any]]] = dict(state.get("auto_merged_by_date") or {})
+        existing_entries = persisted_by_date.get(today_local) or []
+        by_num: dict[int, AutoMergedReceipt] = {}
+        for item in existing_entries:
+            num = int(item["number"])
+            by_num[num] = AutoMergedReceipt(
+                number=num,
+                title=str(item.get("title") or ""),
+                url=str(item.get("url") or ""),
+                merged_at=str(item.get("merged_at") or ""),
+            )
+        for receipt in board_state.auto_merged_today:
+            by_num[receipt.number] = receipt
+
+        combined_receipts = tuple(by_num.values())
+        effective_board_state = replace(board_state, auto_merged_today=combined_receipts)
+
+        written_path = write_board_html(effective_board_state, self.board_path, tz_name=self.tz_name)
 
         new_alerts, next_state = filter_new_alerts(
             alerts,
@@ -747,12 +767,24 @@ class BoardNotifierBinding:
             now_ts,
             cooldown_hours=self.cooldown_hours,
         )
+        # Keep only today's date-keyed receipts in state (calm daily receipt)
+        next_state["auto_merged_by_date"] = {
+            today_local: [
+                {
+                    "number": r.number,
+                    "title": r.title,
+                    "url": r.url,
+                    "merged_at": r.merged_at,
+                }
+                for r in combined_receipts
+            ]
+        }
 
         sent_messages: list[str] = []
 
         if new_alerts:
             msg = format_slack_nudge(
-                board_state,
+                effective_board_state,
                 new_alerts,
                 board_url=self.board_url,
                 kind="interrupt",
@@ -769,7 +801,7 @@ class BoardNotifierBinding:
         )
         if menu_due:
             msg = format_slack_nudge(
-                board_state,
+                effective_board_state,
                 (),
                 board_url=self.board_url,
                 kind="daily",
@@ -782,5 +814,6 @@ class BoardNotifierBinding:
         return {
             "board_path": str(written_path),
             "new_alert_count": len(new_alerts),
+            "auto_merged_today_count": len(combined_receipts),
             "slack_messages_sent": sent_messages,
         }
