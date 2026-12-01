@@ -1,0 +1,72 @@
+# Outer Host (`server/`)
+
+Privileged post-sandbox supervisor layer for Formann on `smia`. Strictly
+decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
+
+## Modules
+
+- **`server/core/verbs.py`** — Abstract Verb Protocols (`ForgeBinding`,
+  `BoardNotifierBinding`, `ProposalInboxBinding`, `SkillsBinding`,
+  `DiagnosticProvider`, `OuterHostBindings`) and immutable domain dataclasses
+  (`BoardState`, `PullRequestRef`, `IssueRef`, `HealthAlert`,
+  `AutoMergedReceipt`, `DiagnosisResult`).
+- **`server/core/policy.py`** — Pure, zero-I/O RADAR Policy Engine
+  (`evaluate_tier` / `evaluateTier`, `detect_tier2_paths`,
+  `scan_diff_anti_gaming`, `TrustConfig`, `TierEvaluation`). Classifies PRs
+  into `DRAFT`, `TIER1_BATCH_MERGE`, `TIER1_AUTO_MERGE`, or `TIER2_HUMAN_EYE`
+  with exact reason pills.
+- **`server/core/orchestrator.py`** — `HostOrchestrator` finish-line state
+  machine driving PR publishing, RADAR tiering, optional Tier-1 auto-merge,
+  unknown-stop diagnosis, and Board surfacing strictly via `OuterHostBindings`.
+- **`server/bindings/github_forge.py`** — `GitHubForgeBinding` realizing
+  `publish_proof`, `merge_work` (refusing `TIER2_HUMAN_EYE`), PR/issue
+  queries, and `needs-triage` issue creation via injectable `git`/`gh` CLI
+  runner; `trust_config_from_env` (`AUTO_MERGE_TIER1` defaults to `0`).
+- **`server/bindings/board_notifier.py`** — `BoardNotifierBinding`
+  (`surface_for_human`), deterministic `collect_runner_health` (zero LLM
+  tokens), atomic XSS-safe `render_board_html` / `write_board_html`, alert
+  cooldown deduplication, weekday pre-lunch window, and 1-line Slack nudges.
+- **`server/deploy/`** — Portable `systemd` user service/timer and
+  `install-systemd.sh` for `smia` with safe `git pull --ff-only` self-updating
+  preserving `~/.config/formann/outer-host.env`.
+- **`server/bindings/mcp_skills.py`** — `McpSkillsBinding` realizing
+  `serve_skills` (`io.modelcontextprotocol/skills`, SEP-2640: `skills/list` +
+  `resources/read` progressive disclosure), `serve_stdio`, and
+  Tailscale/localhost-only `create_http_server` (`validate_bind_host` refuses
+  `0.0.0.0` and public IPs).
+- **`server/bindings/diagnosis.py`** — `BoundedDiagnosisProvider` and
+  `DiagnosisCache` implementing bounded 1-shot read-only diagnosis for unknown
+  runner stops (0 LLM tokens on healthy/known failures, cached per `run_id`,
+  graceful degradation).
+- **`server/core/proposals.py`** & **`server/bindings/beast_inbox.py`** —
+  Strict `BeastProposal` schema validator and `BeastInboxBinding` realizing
+  `ingest_proposal` (idempotency-key dedup, `max_proposals_per_run = 3`,
+  strictly `formann:status:needs-triage` only, never touching `framework/inbox.md`).
+- **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve`, `mcp-stdio`,
+  `ingest`).
+
+## Primary flow
+
+1. Sandbox Runner emits `PROOF.json`, `PROOF_CARD.md`, and `AUDIT_TRAIL.md`.
+2. `HostOrchestrator.publish_and_classify` publishes the verified branch via
+   `ForgeBinding.publish_proof` and classifies it via `evaluate_tier`.
+3. `HostOrchestrator.run_tick` collects open PRs, diffs, and `needs-triage` /
+   `Returned to Human` issues through `ForgeBinding`, runs optional bounded
+   diagnosis via `DiagnosticProvider` only on unknown stops, auto-merges
+   `TIER1_AUTO_MERGE` PRs via `ForgeBinding.merge_work` when
+   `AUTO_MERGE_TIER1=1`, and projects state via
+   `BoardNotifierBinding.surface_for_human`.
+
+## Structural claims
+
+- **`server/core/` is pure of external I/O and concrete bindings:** No file in
+  `server/core/` imports `subprocess`, `urllib`, `http`, `socket`, or
+  `server.bindings`. Checked by
+  `server/tests/test_architecture.py::TestArchitectureClaims::test_core_has_no_io_or_binding_imports`.
+- **Layer separation between Sandbox Runner and Outer Host:** No file in
+  `framework/runner/` imports `server`. Checked by
+  `server/tests/test_architecture.py::TestArchitectureClaims::test_runner_never_imports_server`.
+- **`AUTO_MERGE_TIER1` defaults to disabled (`False`):** Checked by
+  `server/tests/test_policy.py::TestRadarPolicyEngine::test_trust_config_defaults_to_auto_merge_disabled`.
+- **`TIER2_HUMAN_EYE` never auto-merges under any configuration:** Checked by
+  `server/tests/test_orchestrator.py::TestHostOrchestrator::test_tier2_never_auto_merges_even_when_flag_enabled`.

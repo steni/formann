@@ -1,0 +1,9 @@
+[Unit]
+Description=Formann Outer Host deterministic tick (Board, RADAR & health)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/formann/outer-host.env
+ExecStart=%h/.local/bin/formann-outer-host-tick.sh

@@ -1,0 +1,265 @@
+"""Tests for Board & Notifier Binding, deterministic runner health, XSS escaping & systemd installer (#53)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from server.bindings.board_notifier import (
+    BoardNotifierBinding,
+    RunnerHostSpec,
+    collect_runner_health,
+    collectRunnerHealth,
+    filter_new_alerts,
+    format_slack_nudge,
+    render_board_html,
+    renderBoardHtml,
+    should_send_daily_nudge,
+    write_board_html,
+)
+from server.core.verbs import (
+    AutoMergedReceipt,
+    BoardState,
+    ClassifiedPr,
+    DiagnosisResult,
+    HealthAlert,
+    IssueRef,
+)
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestBoardNotifierBinding(unittest.TestCase):
+    def test_deterministic_health_checks_detect_down_stalled_abort_and_repeat_failures(self) -> None:
+        hosts = [RunnerHostSpec(label="smia", ssh_target="local", state_dir="/tmp/state")]
+
+        fake_output = "\n".join(
+            [
+                "ALIVE=0",
+                "STATE_MISSING=0",
+                "ABORT=outer-host/49",
+                "INFLIGHT_FILE=/tmp/state/runs/r1/49/49-implement.stdout.jsonl",
+                "INFLIGHT_AGE=2100",
+                "FAILROW=r1|#49|gate-failed",
+                "FAILROW=r2|#49|gate-failed",
+            ]
+        )
+
+        alerts = collectRunnerHealth(hosts, stall_minutes=25, probe_runner=lambda *_: (0, fake_output, ""))
+        keys = {a.key for a in alerts}
+        self.assertIn("host:runner-down:smia", keys)
+        self.assertIn("host:abort:smia:outer-host/49", keys)
+        self.assertIn("host:stalled:smia:49-implement.stdout.jsonl", keys)
+        self.assertIn("host:repeat-fail:smia:#49", keys)
+        self.assertEqual(len(collect_runner_health(hosts, probe_runner=lambda *_: (0, "ALIVE=1\nSTATE_MISSING=0\n", ""))), 0)
+
+    def test_render_board_html_contains_all_slots_actions_and_escapes_xss(self) -> None:
+        state = BoardState(
+            generated_at="2026-12-01T10:15:00+00:00",
+            repo="omumuas/omumu",
+            watchdog_errors=(
+                HealthAlert(
+                    key="host:runner-down:smia",
+                    severity="error",
+                    title="Runner down <b>now</b>",
+                    detail="stopped",
+                    action="restart",
+                ),
+            ),
+            returned_to_human=(
+                IssueRef(
+                    number=77,
+                    title="Need decision <img src=x onerror=alert(1)>",
+                    url="https://github.com/omumuas/omumu/issues/77",
+                ),
+            ),
+            tier1_batch_ready=(
+                ClassifiedPr(
+                    number=1383,
+                    title="Clean <script>alert(1)</script> PR",
+                    url="https://github.com/omumuas/omumu/pull/1383",
+                    tier="TIER1_BATCH_MERGE",
+                ),
+            ),
+            tier2_human_eye=(
+                ClassifiedPr(
+                    number=1400,
+                    title="Stripe checkout",
+                    url="https://github.com/omumuas/omumu/pull/1400",
+                    tier="TIER2_HUMAN_EYE",
+                    reasons=("money/billing (Stripe.java)",),
+                ),
+            ),
+            auto_merged_today=(
+                AutoMergedReceipt(
+                    number=1399,
+                    title="Auto refactor",
+                    url="https://github.com/omumuas/omumu/pull/1399",
+                    merged_at="2026-12-01T09:00:00+00:00",
+                ),
+            ),
+            draft_count=2,
+            triage_priority=(
+                IssueRef(
+                    number=201,
+                    title="Checkout 500 error",
+                    url="https://github.com/omumuas/omumu/issues/201",
+                ),
+            ),
+            triage_explore=(
+                IssueRef(
+                    number=202,
+                    title="Optional cleanup",
+                    url="https://github.com/omumuas/omumu/issues/202",
+                ),
+            ),
+            diagnoses=(
+                DiagnosisResult(
+                    run_id="run-9",
+                    hypothesis="OOM kill during Maven build.",
+                    next_step="Raise container RAM to 8GB.",
+                ),
+            ),
+        )
+        html_out = renderBoardHtml(state)
+        self.assertIn("Formann Supervisor Board", html_out)
+        self.assertIn('http-equiv="refresh"', html_out)
+        # All slots present
+        self.assertIn("[1] Security, Health &amp; Returned to Human", html_out)
+        self.assertIn("[2a] Tier 1 — Batch-Merge Ready", html_out)
+        self.assertIn("[2b] Tier 2 — Human Eye Required", html_out)
+        self.assertIn("[3] Spec / Triage Queue", html_out)
+        # 1-click actions
+        self.assertIn("gh pr merge 1383 --repo omumuas/omumu --squash", html_out)
+        self.assertIn("/triage #201", html_out)
+        self.assertIn("/triage #202", html_out)
+        self.assertIn("EXPLORE (optional)", html_out)
+        # Auto-merged today + diagnosis rendered
+        self.assertIn("Auto-merged today (1)", html_out)
+        self.assertIn("OOM kill during Maven build.", html_out)
+        # Strict XSS escaping
+        self.assertNotIn("<script>alert(1)</script>", html_out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+        self.assertNotIn("<img src=x onerror=alert(1)>", html_out)
+        self.assertIn("Draft/WIP PRs hidden from mandatory review: 2", html_out)
+
+    def test_alert_deduplication_cooldown_and_pruning(self) -> None:
+        alert = HealthAlert(
+            key="host:runner-down:smia",
+            severity="error",
+            title="Runner down",
+            detail="stopped",
+            action="restart",
+        )
+        # First fire at t=1000
+        to_send, state = filter_new_alerts([alert], {}, now_ts=1000.0, cooldown_hours=6.0)
+        self.assertEqual(len(to_send), 1)
+        # Within 6h cooldown -> suppressed
+        to_send2, state2 = filter_new_alerts([alert], state, now_ts=1000.0 + 3600.0, cooldown_hours=6.0)
+        self.assertEqual(len(to_send2), 0)
+        # After 6h cooldown -> re-alerts
+        to_send3, state3 = filter_new_alerts([alert], state2, now_ts=1000.0 + 6 * 3600.0 + 1, cooldown_hours=6.0)
+        self.assertEqual(len(to_send3), 1)
+        # Resolved -> pruned so immediate recurrence alerts
+        _, state_clear = filter_new_alerts([], state3, now_ts=1000.0 + 7 * 3600.0, cooldown_hours=6.0)
+        self.assertEqual(state_clear["notified"], {})
+        to_send4, _ = filter_new_alerts([alert], state_clear, now_ts=1000.0 + 7 * 3600.0 + 10, cooldown_hours=6.0)
+        self.assertEqual(len(to_send4), 1)
+
+    def test_weekday_pre_lunch_schedule_window(self) -> None:
+        # Tuesday 10:30 Oslo (09:30 UTC) -> before 11:00 -> not due
+        t_before = dt.datetime(2026, 12, 1, 9, 30, tzinfo=dt.timezone.utc)
+        due, _ = should_send_daily_nudge({}, t_before, menu_hour=11, tz_name="Europe/Oslo")
+        self.assertFalse(due)
+
+        # Tuesday 11:05 Oslo (10:05 UTC) -> due
+        t_after = dt.datetime(2026, 12, 1, 10, 5, tzinfo=dt.timezone.utc)
+        due, today_iso = should_send_daily_nudge({}, t_after, menu_hour=11, tz_name="Europe/Oslo")
+        self.assertTrue(due)
+        self.assertEqual(today_iso, "2026-12-01")
+
+        # Already sent today -> not due
+        due_again, _ = should_send_daily_nudge(
+            {"last_menu_date": "2026-12-01"}, t_after, menu_hour=11, tz_name="Europe/Oslo"
+        )
+        self.assertFalse(due_again)
+
+        # Saturday 12:00 Oslo -> weekend -> not due
+        t_sat = dt.datetime(2026, 12, 5, 11, 0, tzinfo=dt.timezone.utc)
+        due_sat, _ = should_send_daily_nudge({}, t_sat, menu_hour=11, tz_name="Europe/Oslo")
+        self.assertFalse(due_sat)
+
+    def test_slack_nudges_are_one_line_and_silent_when_healthy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sent: list[str] = []
+            binding = BoardNotifierBinding(
+                board_path=tmp_path / "board.html",
+                state_path=tmp_path / "state.json",
+                board_url="http://smia.tailnet:8787/",
+                slack_sender=lambda msg: (sent.append(msg) or True),
+            )
+            state = BoardState(generated_at="2026-12-01T09:00:00+00:00", repo="omumuas/omumu")
+
+            # Healthy run before 11:00 Oslo -> completely silent, Board still written atomically
+            res = binding.surface_for_human(
+                state,
+                [],
+                dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.timezone.utc),
+            )
+            self.assertTrue((tmp_path / "board.html").is_file())
+            self.assertEqual(sent, [])
+            self.assertEqual(res["slack_messages_sent"], [])
+
+            # Urgent interrupt -> 1-line Slack nudge with Board link
+            alert = HealthAlert(
+                key="host:runner-down:smia",
+                severity="error",
+                title="Formann runner down on smia",
+                detail="stopped",
+                action="restart",
+            )
+            binding.surface_for_human(
+                state,
+                [alert],
+                dt.datetime(2026, 12, 1, 9, 15, tzinfo=dt.timezone.utc),
+            )
+            self.assertEqual(len(sent), 1)
+            self.assertNotIn("\n", sent[0])
+            self.assertIn("http://smia.tailnet:8787/", sent[0])
+
+    def test_systemd_installer_preserves_existing_env_overrides(self) -> None:
+        installer = REPO_ROOT / "server" / "deploy" / "install-systemd.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_dir = tmp_path / "xdg" / "formann"
+            env_dir.mkdir(parents=True)
+            env_file = env_dir / "outer-host.env"
+            env_file.write_text("CUSTOM_OVERRIDE=keep-me\n", encoding="utf-8")
+
+            env = dict(os.environ)
+            env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+            env["FORMANN_BIN_DIR"] = str(tmp_path / "bin")
+            env["FORMANN_SKIP_SYSTEMCTL"] = "1"
+
+            proc = subprocess.run(
+                ["bash", str(installer)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(env_file.read_text(encoding="utf-8"), "CUSTOM_OVERRIDE=keep-me\n")
+            tick_script = tmp_path / "bin" / "formann-outer-host-tick.sh"
+            self.assertTrue(tick_script.is_file())
+            self.assertIn("git -C \"$FORMANN_DIR\" pull --ff-only", tick_script.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

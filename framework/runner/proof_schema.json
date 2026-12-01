@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://formann.dev/schemas/proof.v1.json",
+  "title": "Formann Sandbox Proof Document",
+  "description": "Machine-readable proof contract emitted by the zero-credential Sandbox Runner and consumed by the Outer Host.",
+  "type": "object",
+  "required": [
+    "issue_ref",
+    "status",
+    "conventions_ok",
+    "tests",
+    "review_verdict",
+    "human_criteria_remaining",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "issue_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Binding-native issue reference (e.g., #49 or outer-host/01)."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["PROVEN", "FAILED"],
+      "description": "PROVEN only when all mandatory deterministic gates pass; FAILED otherwise."
+    },
+    "conventions_ok": {
+      "type": "boolean",
+      "description": "True when deterministic convention checks passed."
+    },
+    "tests": {
+      "type": "object",
+      "required": ["passed", "total", "added"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "added": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "review_verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "UNCERTAIN"],
+      "description": "Consolidated review verdict from the Sandbox Runner review step."
+    },
+    "review_checks": {
+      "type": "object",
+      "required": ["code", "security", "a11y"],
+      "additionalProperties": false,
+      "description": "Per-dimension outcomes from the consolidated in-sandbox code/security/accessibility review.",
+      "properties": {
+        "code": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] },
+        "security": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] },
+        "a11y": { "type": "string", "enum": ["PASS", "FAIL", "UNCERTAIN", "SKIPPED"] }
+      }
+    },
+    "human_criteria_remaining": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Remaining [human] acceptance criteria. Recorded without blocking per-issue done transitions; gates PR auto-merge in the Outer Host."
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["ui_screenshots"],
+      "additionalProperties": false,
+      "properties": {
+        "bug_repro": {
+          "type": ["object", "null"],
+          "required": ["before", "after", "test_name"],
+          "additionalProperties": false,
+          "properties": {
+            "before": { "type": "string", "minLength": 1 },
+            "after": { "type": "string", "minLength": 1 },
+            "test_name": { "type": "string", "minLength": 1 }
+          }
+        },
+        "mermaid_diagram": {
+          "type": ["string", "null"],
+          "description": "Concise Mermaid data-flow diagram (<= 10 nodes) for architectural changes."
+        },
+        "ui_screenshots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Paths to happy-path and error-state screenshots captured against localhost."
+        },
+        "tier2_risk_bound": {
+          "type": ["string", "null"],
+          "description": "One-line statement of what could go wrong and how it is bounded for Tier-2 changes."
+        }
+      }
+    }
+  }
+}
