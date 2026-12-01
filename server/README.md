@@ -18,6 +18,10 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
 - **`server/core/orchestrator.py`** — `HostOrchestrator` finish-line state
   machine driving PR publishing, RADAR tiering, optional Tier-1 auto-merge,
   unknown-stop diagnosis, and Board surfacing strictly via `OuterHostBindings`.
+- **`server/bindings/github_forge.py`** — `GitHubForgeBinding` realizing
+  `publish_proof`, `merge_work` (refusing `TIER2_HUMAN_EYE`), PR/issue
+  queries, and `needs-triage` issue creation via injectable `git`/`gh` CLI
+  runner; `trust_config_from_env` (`AUTO_MERGE_TIER1` defaults to `0`).
 
 ## Primary flow
 
