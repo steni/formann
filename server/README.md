@@ -34,6 +34,10 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   `resources/read` progressive disclosure), `serve_stdio`, and
   Tailscale/localhost-only `create_http_server` (`validate_bind_host` refuses
   `0.0.0.0` and public IPs).
+- **`server/bindings/diagnosis.py`** — `BoundedDiagnosisProvider` and
+  `DiagnosisCache` implementing bounded 1-shot read-only diagnosis for unknown
+  runner stops (0 LLM tokens on healthy/known failures, cached per `run_id`,
+  graceful degradation).
 
 ## Primary flow
 
