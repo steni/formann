@@ -24,12 +24,16 @@ from server.bindings.beast_inbox import BeastInboxBinding
 from server.bindings.board_chat import BoardChatBinding
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
+    collect_paused_runners,
     collect_remote_claim_runners,
     collect_runner_health_and_status,
     merge_runner_statuses,
     parse_hosts_spec,
+    pause_runner,
     read_board_state_json,
     render_active_runners_card_html,
+    resume_runner,
+    validate_runner_host,
 )
 from server.bindings.diagnosis import BoundedDiagnosisProvider
 from server.bindings.github_forge import GitHubForgeBinding, trust_config_from_env
@@ -136,7 +140,12 @@ def _make_fast_board_refresh(args: argparse.Namespace) -> Callable[[str], None]:
             if args.hosts
             else ([], [])
         )
-        runners = merge_runner_statuses(probed_runners, collect_remote_claim_runners(args.repo))
+        paused = collect_paused_runners(args.repo)
+        runners = merge_runner_statuses(
+            probed_runners,
+            collect_remote_claim_runners(args.repo),
+            paused_hosts=paused,
+        )
         orch.run_tick(
             alerts=alerts,
             runners=runners,
@@ -146,31 +155,46 @@ def _make_fast_board_refresh(args: argparse.Namespace) -> Callable[[str], None]:
     return _refresh
 
 
-def _make_cached_runners_provider(
+def _make_cached_runners_controller(
     args: argparse.Namespace,
     *,
     ttl_seconds: float = 10.0,
-) -> Callable[[], str] | None:
+) -> tuple[Callable[[], str] | None, Callable[[str, str], str]]:
     hosts = parse_hosts_spec(args.hosts)
-    if not hosts and not args.repo:
-        return None
     lock = threading.Lock()
     cache: dict[str, object] = {"ts": 0.0, "html": ""}
 
-    def _provider() -> str:
+    def _compute(force: bool = False) -> str:
         now = time.monotonic()
-        with lock:
-            if now - float(cache["ts"]) < ttl_seconds and cache["html"]:
-                return str(cache["html"])
+        if not force:
+            with lock:
+                if now - float(cache["ts"]) < ttl_seconds and cache["html"]:
+                    return str(cache["html"])
         _, probed = collect_runner_health_and_status(hosts) if hosts else ([], [])
-        runners = merge_runner_statuses(probed, collect_remote_claim_runners(args.repo))
-        rendered = render_active_runners_card_html(runners, args.repo)
+        paused = collect_paused_runners(args.repo)
+        runners = merge_runner_statuses(
+            probed,
+            collect_remote_claim_runners(args.repo),
+            paused_hosts=paused,
+        )
+        rendered = render_active_runners_card_html(runners, args.repo, paused_hosts=paused)
         with lock:
             cache["ts"] = time.monotonic()
             cache["html"] = rendered
         return rendered
 
-    return _provider
+    def _control(host: str, action: str) -> str:
+        valid_host = validate_runner_host(host)
+        if action == "pause":
+            pause_runner(args.repo, valid_host)
+        elif action == "resume":
+            resume_runner(args.repo, valid_host)
+        else:
+            raise ValueError(f"Unsupported runner action: {action!r}")
+        return _compute(force=True)
+
+    provider = _compute if (hosts or args.repo) else None
+    return provider, _control
 
 
 def build_serve_components(
@@ -212,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         safe_host, port, board_path, skills, chat = build_serve_components(args)
         refresh_fn = _make_fast_board_refresh(args)
-        runners_provider = _make_cached_runners_provider(args)
+        runners_provider, runner_control_fn = _make_cached_runners_controller(args)
         httpd = create_http_server(
             host=safe_host,
             port=port,
@@ -221,6 +245,7 @@ def main(argv: list[str] | None = None) -> int:
             chat_binding=chat,
             runners_provider=runners_provider,
             board_refresh_fn=lambda: refresh_fn("manual"),
+            runner_control_fn=runner_control_fn,
         )
         print(
             f"Formann Outer Host listening on http://{safe_host}:{port}/ (Board + /mcp + /api/threads)",
@@ -278,7 +303,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.hosts
             else ([], [])
         )
-        runners = merge_runner_statuses(probed_runners, collect_remote_claim_runners(args.repo))
+        paused = collect_paused_runners(args.repo)
+        runners = merge_runner_statuses(
+            probed_runners,
+            collect_remote_claim_runners(args.repo),
+            paused_hosts=paused,
+        )
         out = orch.run_tick(
             alerts=alerts,
             runners=runners,

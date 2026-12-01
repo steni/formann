@@ -558,6 +558,26 @@ class TestBoardChatHttpAndDrawer(unittest.TestCase):
             self.assertEqual(json.loads(body_ref.decode("utf-8")), {"ok": True})
             self.assertEqual(refreshed, [True])
 
+            # POST /api/runners/<host>/pause and /resume
+            ctl_calls: list[tuple[str, str]] = []
+
+            def fake_ctl(host: str, action: str) -> str:
+                ctl_calls.append((host, action))
+                return '<section class="card" id="active-runners-card"></section>'
+
+            st_p, _, b_p = dispatch_http_request(
+                method="POST",
+                path="/api/runners/omumu.local/pause",
+                body=b"",
+                board_path=board_path,
+                skills_binding=skills,
+                chat_binding=chat,
+                runner_control_fn=fake_ctl,
+            )
+            self.assertEqual(st_p, 200)
+            self.assertEqual(ctl_calls, [("omumu.local", "pause")])
+            self.assertIn("active-runners-card", json.loads(b_p.decode("utf-8"))["html"])
+
             # POST to invalid key -> HTTP 400
             status, _, _ = dispatch_http_request(
                 method="POST",

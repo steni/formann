@@ -17,12 +17,13 @@ import datetime as dt
 import html
 import json
 import os
+import re
 import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Collection, Sequence
 from zoneinfo import ZoneInfo
 
 from server.core.verbs import (
@@ -480,29 +481,146 @@ def collect_remote_claim_runners(
     return claimed
 
 
+_RUNNER_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def validate_runner_host(host: str) -> str:
+    """Validate a runner host name (or 'all') for safe git ref paths."""
+    cleaned = (host or "").strip()
+    if not cleaned or not _RUNNER_HOST_RE.match(cleaned) or ".." in cleaned:
+        raise ValueError(f"Invalid runner host: {host!r}")
+    return cleaned
+
+
+def collect_paused_runners(
+    repo: str,
+    *,
+    gh_runner: GhApiRunner = _default_gh_api_runner,
+) -> set[str]:
+    """Read `refs/formann/paused/*` from GitHub and return the set of paused host names (lowercased)."""
+    if not repo:
+        return set()
+    rc, stdout, _ = gh_runner(["api", f"repos/{repo}/git/matching-refs/formann/paused/"])
+    if rc != 0 or not stdout.strip():
+        return set()
+    try:
+        refs = json.loads(stdout)
+    except json.JSONDecodeError:
+        return set()
+    if not isinstance(refs, list):
+        return set()
+
+    prefix = "refs/formann/paused/"
+    paused: set[str] = set()
+    for item in refs:
+        if not isinstance(item, dict):
+            continue
+        ref_name = str(item.get("ref") or "")
+        if ref_name.startswith(prefix):
+            host = ref_name[len(prefix) :].strip().lower()
+            if host:
+                paused.add(host)
+    return paused
+
+
+def pause_runner(
+    repo: str,
+    host: str,
+    *,
+    gh_runner: GhApiRunner = _default_gh_api_runner,
+) -> None:
+    """Create `refs/formann/paused/<host>` on GitHub so the runner pauses cleanly (idempotent)."""
+    valid_host = validate_runner_host(host)
+    if not repo:
+        raise ValueError("Repository is required to pause a runner")
+    rc, stdout, stderr = gh_runner(["api", f"repos/{repo}/commits?per_page=1"])
+    if rc != 0:
+        raise RuntimeError(stderr.strip() or f"Failed to read repo HEAD commit for {repo}")
+    commits = json.loads(stdout)
+    if not isinstance(commits, list) or not commits or not commits[0].get("sha"):
+        raise RuntimeError(f"No commits found in {repo}")
+    head_sha = str(commits[0]["sha"])
+    c_rc, c_out, c_err = gh_runner(
+        [
+            "api",
+            "-X",
+            "POST",
+            f"repos/{repo}/git/refs",
+            "-f",
+            f"ref=refs/formann/paused/{valid_host}",
+            "-f",
+            f"sha={head_sha}",
+        ]
+    )
+    if c_rc != 0:
+        combined = f"{c_out}\n{c_err}".lower()
+        if "already exists" in combined or "422" in combined:
+            return
+        raise RuntimeError(c_err.strip() or c_out.strip() or f"Failed to pause runner {valid_host}")
+
+
+def resume_runner(
+    repo: str,
+    host: str,
+    *,
+    gh_runner: GhApiRunner = _default_gh_api_runner,
+) -> None:
+    """Delete `refs/formann/paused/<host>` on GitHub so the runner resumes (idempotent)."""
+    valid_host = validate_runner_host(host)
+    if not repo:
+        raise ValueError("Repository is required to resume a runner")
+    rc, out, err = gh_runner(
+        [
+            "api",
+            "-X",
+            "DELETE",
+            f"repos/{repo}/git/refs/formann/paused/{valid_host}",
+        ]
+    )
+    if rc != 0:
+        combined = f"{out}\n{err}".lower()
+        if "404" in combined or "not found" in combined or "does not exist" in combined:
+            return
+        raise RuntimeError(err.strip() or out.strip() or f"Failed to resume runner {valid_host}")
+
+
 def merge_runner_statuses(
     probed: Sequence[RunnerStatus],
     remote_claims: Sequence[RunnerStatus],
+    *,
+    paused_hosts: Collection[str] = (),
 ) -> list[RunnerStatus]:
-    """Merge SSH-probed runners with universal `refs/formann/claims/*` holders."""
+    """Merge SSH-probed runners with universal `refs/formann/claims/*` holders and pause refs."""
+    paused_lower = {h.lower() for h in paused_hosts}
+    all_paused = "all" in paused_lower
     claims_by_host: dict[str, RunnerStatus] = {c.host.lower(): c for c in remote_claims}
     merged: list[RunnerStatus] = []
     seen_hosts: set[str] = set()
+
+    def _apply_pause(r: RunnerStatus) -> RunnerStatus:
+        is_paused = all_paused or (r.host.lower() in paused_lower)
+        if not is_paused:
+            return r
+        if r.state == "idle":
+            return replace(r, state="paused", detail="Paused via Board")
+        if r.state == "working" and "pausing" not in (r.stage or ""):
+            next_stage = f"{r.stage}, pausing" if r.stage else "pausing"
+            return replace(r, stage=next_stage)
+        return r
 
     for r in probed:
         key = r.host.lower()
         seen_hosts.add(key)
         claim = claims_by_host.get(key)
         if claim is not None and r.state == "working" and not r.feature and claim.feature:
-            merged.append(replace(r, feature=claim.feature))
-        else:
-            merged.append(r)
+            r = replace(r, feature=claim.feature)
+        merged.append(_apply_pause(r))
 
     for c in remote_claims:
         key = c.host.lower()
         if key not in seen_hosts:
             seen_hosts.add(key)
-            merged.append(c)
+            merged.append(_apply_pause(c))
 
     return merged
 
@@ -608,12 +726,20 @@ def _alert_thread_key(alert: HealthAlert) -> str:
     return "general"
 
 
-def render_active_runners_card_html(runners: Sequence[RunnerStatus], repo: str = "") -> str:
-    """Render the Active Runners HTML card with XSS escaping and canonical Chat triggers."""
+def render_active_runners_card_html(
+    runners: Sequence[RunnerStatus],
+    repo: str = "",
+    *,
+    paused_hosts: Collection[str] = (),
+) -> str:
+    """Render the Active Runners HTML card with XSS escaping, Pause/Resume controls, and Chat triggers."""
     if not runners:
         return ""
+    paused_lower = {h.lower() for h in paused_hosts}
+    all_paused = "all" in paused_lower
     runner_rows: list[str] = []
     for r in runners:
+        host_paused = all_paused or (r.host.lower() in paused_lower) or r.state == "paused"
         if r.state == "working":
             row_cls = "row"
             pill_cls = "pill explore-pill"
@@ -630,6 +756,11 @@ def render_active_runners_card_html(runners: Sequence[RunnerStatus], repo: str =
             if r.stage:
                 work_parts.append(f"({ _esc(r.stage) })")
             summary = " · ".join(work_parts) if work_parts else "Active dispatch in progress"
+        elif r.state == "paused":
+            row_cls = "row warn"
+            pill_cls = "pill warn"
+            pill_txt = "Paused"
+            summary = _esc(r.detail or "Paused via Board")
         elif r.state == "idle":
             row_cls = "row"
             pill_cls = "pill ok"
@@ -646,15 +777,32 @@ def render_active_runners_card_html(runners: Sequence[RunnerStatus], repo: str =
             pill_txt = "Unreachable"
             summary = _esc(r.detail or "Host unreachable")
 
+        pause_action = "resume" if host_paused else "pause"
+        pause_label = "Resume" if host_paused else "Pause"
+        pause_btn = (
+            f'<button type="button" class="btn small runner-pause-btn" '
+            f'data-runner-host="{_esc(r.host)}" '
+            f'data-runner-action="{pause_action}" '
+            f'onclick="toggleRunnerPause(this)">{pause_label}</button>'
+        )
+
         runner_rows.append(
             f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
             f'<span class="sub">— {summary}</span></div>'
             f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span>'
+            f'{pause_btn}'
             f'{_chat_trigger(f"runner:{r.host}", f"Runner {r.host}")}</div></li>'
         )
+    all_action = "resume" if all_paused else "pause"
+    all_label = "Resume All" if all_paused else "Pause All"
     return (
         '<section class="card" id="active-runners-card">'
-        '<h2>Active Runners</h2>'
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">'
+        '<h2 style="margin:0;">Active Runners</h2>'
+        f'<button type="button" class="btn small runner-pause-btn" '
+        f'data-runner-host="all" data-runner-action="{all_action}" '
+        f'onclick="toggleRunnerPause(this)">{all_label}</button>'
+        '</div>'
         f'<ul class="list">{"".join(runner_rows)}</ul>'
         '</section>'
     )
@@ -1272,6 +1420,28 @@ function applyRunnersCardHtml(cardHtml) {{
   }}
   const grid = document.querySelector('.grid');
   if (grid) grid.prepend(newCard);
+}}
+
+async function toggleRunnerPause(btn) {{
+  const host = btn.getAttribute('data-runner-host') || '';
+  const action = btn.getAttribute('data-runner-action') || 'pause';
+  if (!host) return;
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = action === 'pause' ? 'Pausing...' : 'Resuming...';
+  try {{
+    const resp = await fetch('/api/runners/' + encodeURIComponent(host) + '/' + action, {{
+      method: 'POST',
+    }});
+    const data = await resp.json();
+    if (resp.ok && data.html) {{
+      applyRunnersCardHtml(data.html);
+      return;
+    }}
+  }} catch (_err) {{
+  }}
+  btn.disabled = false;
+  btn.textContent = prev;
 }}
 
 async function triggerBoardRefresh(btn) {{

@@ -12,6 +12,7 @@ from pathlib import Path
 from server.bindings.board_notifier import (
     BoardNotifierBinding,
     RunnerHostSpec,
+    collect_paused_runners,
     collect_remote_claim_runners,
     collect_runner_health,
     collect_runner_health_and_status,
@@ -19,9 +20,13 @@ from server.bindings.board_notifier import (
     filter_new_alerts,
     format_slack_nudge,
     merge_runner_statuses,
+    pause_runner,
+    render_active_runners_card_html,
     render_board_html,
     renderBoardHtml,
+    resume_runner,
     should_send_daily_nudge,
+    validate_runner_host,
     write_board_html,
 )
 from server.core.verbs import (
@@ -211,6 +216,46 @@ class TestBoardNotifierBinding(unittest.TestCase):
         # Probed runner keeps its richer issue_ref/stage instead of being duplicated
         self.assertEqual(merged[0].issue_ref, "#2496")
         self.assertEqual(merged[2].feature, "guided-conversations")
+
+    def test_pause_resume_runners_and_render_controls(self) -> None:
+        import json
+
+        for bad in ("", "../evil", ".hidden", "a/b"):
+            with self.assertRaises(ValueError):
+                validate_runner_host(bad)
+
+        calls: list[list[str]] = []
+
+        def fake_gh(args: list[str]) -> tuple[int, str, str]:
+            calls.append(list(args))
+            if "commits?per_page=1" in args[-1]:
+                return 0, json.dumps([{"sha": "deadbeef"}]), ""
+            if "matching-refs/formann/paused/" in args[-1]:
+                return 0, json.dumps([{"ref": "refs/formann/paused/omumu.local"}]), ""
+            return 0, "{}", ""
+
+        pause_runner("omumuas/omumu", "omumu.local", gh_runner=fake_gh)
+        self.assertTrue(any("ref=refs/formann/paused/omumu.local" in " ".join(c) for c in calls))
+
+        paused = collect_paused_runners("omumuas/omumu", gh_runner=fake_gh)
+        self.assertEqual(paused, {"omumu.local"})
+
+        probed = [
+            RunnerStatus(host="smia", state="idle"),
+            RunnerStatus(host="omumu.local", state="idle"),
+        ]
+        merged = merge_runner_statuses(probed, [], paused_hosts=paused)
+        self.assertEqual(merged[0].state, "idle")
+        self.assertEqual(merged[1].state, "paused")
+
+        card_html = render_active_runners_card_html(merged, "omumuas/omumu", paused_hosts=paused)
+        self.assertIn(">Paused<", card_html)
+        self.assertIn('data-runner-host="omumu.local" data-runner-action="resume"', card_html)
+        self.assertIn('data-runner-host="smia" data-runner-action="pause"', card_html)
+        self.assertIn('data-runner-host="all" data-runner-action="pause"', card_html)
+
+        resume_runner("omumuas/omumu", "omumu.local", gh_runner=fake_gh)
+        self.assertTrue(any("repos/omumuas/omumu/git/refs/formann/paused/omumu.local" in " ".join(c) for c in calls))
 
     def test_render_board_html_contains_all_slots_actions_and_escapes_xss(self) -> None:
         state = BoardState(

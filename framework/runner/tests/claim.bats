@@ -378,3 +378,35 @@ remote_claim_field() {
     [ "$(remote_claim_sha "f$round")" != "$planted" ]
   done
 }
+
+@test "runner_is_paused — respects refs/formann/paused/<machine> and refs/formann/paused/all" {
+  RUNNER_MACHINE="smia"
+  run runner_is_paused
+  assert_failure
+
+  local head_sha empty_tree
+  empty_tree="$(git -C "$HOST_REPO" hash-object -t tree /dev/null)"
+  head_sha="$(git -C "$HOST_REPO" commit-tree "$empty_tree" -m "paused")"
+
+  # Pausing another host does not pause smia
+  git -C "$HOST_REPO" push --quiet origin "$head_sha:refs/formann/paused/omumu.local"
+  run runner_is_paused
+  assert_failure
+
+  # Pausing smia pauses smia
+  git -C "$HOST_REPO" push --quiet origin "$head_sha:refs/formann/paused/smia"
+  run runner_is_paused
+  assert_success
+  assert_output "refs/formann/paused/smia"
+
+  # Removing smia's pause ref unpauses smia
+  git -C "$HOST_REPO" push --quiet origin ":refs/formann/paused/smia"
+  run runner_is_paused
+  assert_failure
+
+  # Pausing 'all' pauses smia too
+  git -C "$HOST_REPO" push --quiet origin "$head_sha:refs/formann/paused/all"
+  run runner_is_paused
+  assert_success
+  assert_output "refs/formann/paused/all"
+}

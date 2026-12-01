@@ -51,6 +51,24 @@ claim_ref() {
   printf 'refs/formann/claims/%s\n' "$1"
 }
 
+# Check whether this runner (or all runners) is paused on the Shared remote via
+# `refs/formann/paused/<machine>` or `refs/formann/paused/all`.
+# Returns 0 when paused (printing the matching ref on stdout), 1 otherwise.
+runner_is_paused() {
+  claim_shared_remote_present || return 1
+  local remote machine matched
+  remote="$(claim_shared_remote)"
+  machine="$(claim_machine)"
+  matched="$(git -C "$HOST_REPO" ls-remote --refs "$remote" \
+    "refs/formann/paused/$machine" "refs/formann/paused/all" 2>/dev/null \
+    | awk '{print $2}' | head -1 || true)"
+  if [ -n "$matched" ]; then
+    printf '%s\n' "$matched"
+    return 0
+  fi
+  return 1
+}
+
 # The Shared remote's name ($RUNNER_SHARED_REMOTE, default `origin`).
 claim_shared_remote() {
   printf '%s\n' "${RUNNER_SHARED_REMOTE:-origin}"

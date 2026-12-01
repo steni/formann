@@ -342,6 +342,18 @@ def _board_mtime_ns(board_path: Path) -> int:
         return 0
 
 
+def _extract_runner_control(clean_path: str) -> tuple[str, str] | None:
+    prefix = "/api/runners/"
+    if not clean_path.startswith(prefix):
+        return None
+    rest = clean_path[len(prefix) :]
+    for action in ("pause", "resume"):
+        suffix = f"/{action}"
+        if rest.endswith(suffix):
+            return unquote(rest[: -len(suffix)]), action
+    return None
+
+
 def dispatch_http_request(
     *,
     method: str,
@@ -351,6 +363,7 @@ def dispatch_http_request(
     skills_binding: McpSkillsBinding,
     chat_binding: ChatBinding | None = None,
     board_refresh_fn: Callable[[], None] | None = None,
+    runner_control_fn: Callable[[str, str], str] | None = None,
 ) -> tuple[int, str, bytes]:
     """Pure HTTP router for the Outer Host Board + MCP + Board Thread endpoints."""
     clean_path = path.split("?", 1)[0]
@@ -417,6 +430,24 @@ def dispatch_http_request(
         return _json_response(HTTPStatus.OK, {"ok": True})
 
     if method == "POST":
+        runner_ctl = _extract_runner_control(clean_path)
+        if runner_ctl is not None:
+            host, action = runner_ctl
+            if runner_control_fn is None:
+                return _json_response(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "Runner control is not configured"},
+                )
+            try:
+                html_card = runner_control_fn(host, action)
+            except ValueError as exc:
+                return _json_response(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                return _json_response(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return _json_response(
+                HTTPStatus.OK,
+                {"ok": True, "host": host, "action": action, "html": html_card},
+            )
         reset_key = _extract_thread_key_for_reset(clean_path)
         if reset_key is not None:
             if chat_binding is None:
@@ -466,6 +497,7 @@ def create_http_server(
     chat_binding: ChatBinding | None = None,
     runners_provider: Callable[[], str] | None = None,
     board_refresh_fn: Callable[[], None] | None = None,
+    runner_control_fn: Callable[[str, str], str] | None = None,
     runner_poll_seconds: float = 15.0,
 ) -> ThreadingHTTPServer:
     """Create a Tailscale/localhost-only HTTP server hosting the live Board, MCP, and Board Threads."""
@@ -589,6 +621,7 @@ def create_http_server(
                 skills_binding=skills_binding,
                 chat_binding=chat_binding,
                 board_refresh_fn=board_refresh_fn,
+                runner_control_fn=runner_control_fn,
             )
             self._send_bytes(status, ctype, data)
 

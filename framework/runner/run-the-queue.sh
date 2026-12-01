@@ -4847,6 +4847,12 @@ drain_one_feature() {
   # feature another runner holds is skipped; the drain moves on. No Shared
   # remote: no claims, the local lock alone guards the run.
   if claim_shared_remote_present; then
+    local paused_ref=""
+    if paused_ref="$(runner_is_paused)"; then
+      echo "[$(now_clock)] runner: paused ($paused_ref); skipping $feature"
+      record_feature_outcome "$feature" "skip:paused"
+      return 0
+    fi
     if ! claim take "$feature" >/dev/null; then
       echo "[$(now_clock)] runner: skipping $feature — claim-failed"
       record_feature_outcome "$feature" "skip:claim-failed"
@@ -5221,12 +5227,17 @@ run_idle() {
     RUN_STOP_REASON=""
     echo "[$(now_clock)] runner: pass $RUN_PASS"
 
-    local rc=0 run_pass=1
+    local rc=0 run_pass=1 paused_ref=""
     if [ "$RUN_PASS" -gt 1 ]; then
       prepare_idle_pass || run_pass=0
     fi
     if [ "$run_pass" -eq 1 ]; then
-      "$pass_fn" || rc=$?
+      if paused_ref="$(runner_is_paused)"; then
+        echo "[$(now_clock)] runner: paused ($paused_ref); skipping pass"
+        RUN_STOP_REASON="paused"
+      else
+        "$pass_fn" || rc=$?
+      fi
     fi
     finish_idle_pass
 
