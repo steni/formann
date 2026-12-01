@@ -454,6 +454,24 @@ def _esc(val: Any) -> str:
     return html.escape(str(val or ""), quote=True)
 
 
+def _chat_trigger(thread_key: str, title: str, label: str = "Chat") -> str:
+    return (
+        f'<button type="button" class="btn small chat-trigger" '
+        f'data-thread-key="{_esc(thread_key)}" '
+        f'data-thread-title="{_esc(title)}" '
+        f'onclick="openBoardThreadFromEl(this)">{_esc(label)}</button>'
+    )
+
+
+def _alert_thread_key(alert: HealthAlert) -> str:
+    parts = (alert.key or "").split(":")
+    if len(parts) >= 3 and parts[0] == "host" and parts[2]:
+        candidate = f"runner:{parts[2]}"
+        if ".." not in candidate and "/" not in candidate and "\\" not in candidate:
+            return candidate
+    return "general"
+
+
 def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") -> str:
     """Render a calm, zero-dependency, self-contained, XSS-safe HTML Formann Board."""
     repo = board_state.repo
@@ -514,7 +532,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             runner_rows.append(
                 f'<li class="{row_cls}"><div class="row-main"><strong>{_esc(r.host)}</strong> '
                 f'<span class="sub">— {summary}</span></div>'
-                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span></div></li>'
+                f'<div class="pills"><span class="{pill_cls}">{_esc(pill_txt)}</span>'
+                f'{_chat_trigger(f"runner:{r.host}", f"Runner {r.host}")}</div></li>'
             )
         runners_card_html = (
             '<section class="card">'
@@ -531,13 +550,15 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         for e in errs:
             items.append(
                 f'<li class="row danger"><div class="row-main"><strong>{_esc(e.title)}</strong>'
-                f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div></li>'
+                f'<div class="sub">{_esc(e.detail)} → <em>{_esc(e.action)}</em></div></div>'
+                f'<div class="pills">{_chat_trigger(_alert_thread_key(e), e.title)}</div></li>'
             )
         for diag in diagnoses:
             items.append(
                 f'<li class="row warn"><div class="row-main"><strong>Returned to Human — Diagnosis ({_esc(diag.run_id)})</strong>'
                 f'<div class="sub">{_esc(diag.hypothesis)} → <em>{_esc(diag.next_step)}</em></div></div>'
-                f'<div class="pills"><span class="pill warn">1-shot diagnosis</span></div></li>'
+                f'<div class="pills"><span class="pill warn">1-shot diagnosis</span>'
+                f'{_chat_trigger("general", f"Diagnosis ({diag.run_id})")}</div></li>'
             )
         for iss in returned:
             diag_html = ""
@@ -549,13 +570,15 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             items.append(
                 f'<li class="row warn"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'<strong>{_esc(iss.title)}</strong>{diag_html}</div>'
-                f'<div class="pills"><span class="pill warn">Returned to Human</span></div></li>'
+                f'<div class="pills"><span class="pill warn">Returned to Human</span>'
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         for iss in sec:
             items.append(
                 f'<li class="row danger"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'<strong>{_esc(iss.title)}</strong></div>'
-                f'<div class="pills"><span class="pill danger">Security HITL</span></div></li>'
+                f'<div class="pills"><span class="pill danger">Security HITL</span>'
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         slot1_html = f'<ul class="list">{"".join(items)}</ul>'
 
@@ -568,7 +591,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
         )
         t1_rows = "".join(
             f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
-            f'{_esc(p.title)}</div><div class="pills"><span class="pill ok">Proven · Tier 1</span></div></li>'
+            f'{_esc(p.title)}</div><div class="pills"><span class="pill ok">Proven · Tier 1</span>'
+            f'{_chat_trigger(f"pr:{p.number}", f"PR #{p.number} — {p.title}")}</div></li>'
             for p in t1
         )
         t1_html = (
@@ -581,7 +605,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
     if auto_merged:
         am_rows = "".join(
             f'<li class="row"><div class="row-main"><a href="{_esc(r.url)}" target="_blank">#{r.number}</a> '
-            f'{_esc(r.title)}</div><div class="pills"><span class="pill ok">Auto-merged</span></div></li>'
+            f'{_esc(r.title)}</div><div class="pills"><span class="pill ok">Auto-merged</span>'
+            f'{_chat_trigger(f"pr:{r.number}", f"PR #{r.number} — {r.title}")}</div></li>'
             for r in auto_merged
         )
         auto_merged_html = (
@@ -603,7 +628,7 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             t2_rows.append(
                 f'<li class="row"><div class="row-main"><a href="{_esc(p.url)}" target="_blank">#{p.number}</a> '
                 f'<strong>{_esc(p.title)}</strong> · <a href="{_esc(p.url)}" target="_blank">Proof Card</a></div>'
-                f'<div class="pills">{badges}</div></li>'
+                f'<div class="pills">{badges}{_chat_trigger(f"pr:{p.number}", f"PR #{p.number} — {p.title}")}</div></li>'
             )
         t2_html = f'<ul class="list">{"".join(t2_rows)}</ul>'
 
@@ -625,7 +650,8 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
                 f'<li class="row"><div class="row-main"><a href="{_esc(iss.url)}" target="_blank">#{iss.number}</a> '
                 f'{_esc(iss.title)}</div>'
                 f'<div class="actions"><code id="{cid}" class="hidden">{_esc(triage_cmd)}</code>'
-                f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button></div></li>'
+                f'<button class="btn small" onclick="copyText(\'{cid}\', this)">Copy /triage</button> '
+                f'{_chat_trigger(f"issue:{iss.number}", f"Issue #{iss.number} — {iss.title}")}</div></li>'
             )
         prio_html = f'<ul class="list">{"".join(prio_rows)}</ul>'
 
@@ -637,8 +663,9 @@ def render_board_html(board_state: BoardState, *, tz_name: str = "Europe/Oslo") 
             '<div class="explore">'
             f'<div class="row-main"><span class="pill explore-pill">EXPLORE (optional)</span> '
             f'<a href="{_esc(e0.url)}" target="_blank">#{e0.number}</a> {_esc(e0.title)}</div>'
-            f'<code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
-            '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button>'
+            f'<div class="actions"><code id="explore-cmd" class="hidden">{_esc(expl_cmd)}</code>'
+            '<button class="btn small" onclick="copyText(\'explore-cmd\', this)">Copy /triage</button> '
+            f'{_chat_trigger(f"issue:{e0.number}", f"Issue #{e0.number} — {e0.title}")}</div>'
             '</div>'
         )
 
@@ -1000,6 +1027,12 @@ function renderThreadChips(chips) {{
     btn.addEventListener('click', () => sendBoardMessage(c.prompt || c.label || ''));
     box.appendChild(btn);
   }}
+}}
+
+function openBoardThreadFromEl(el) {{
+  const key = el.getAttribute('data-thread-key') || 'general';
+  const title = el.getAttribute('data-thread-title') || key;
+  openBoardThread(key, title);
 }}
 
 async function openBoardThread(key, title) {{

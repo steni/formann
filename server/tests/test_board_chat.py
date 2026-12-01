@@ -22,7 +22,15 @@ from server.core.chat_policy import (
     build_thread_context,
     validate_thread_key,
 )
-from server.core.verbs import BoardState, ChatBinding
+from server.core.verbs import (
+    BoardState,
+    ChatBinding,
+    ClassifiedPr,
+    DiagnosisResult,
+    HealthAlert,
+    IssueRef,
+    RunnerStatus,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +78,112 @@ class TestChatPolicy(unittest.TestCase):
         self.assertIn("steni/formann", ctx.system_context)
         self.assertIn("NEVER edit, commit, or push code directly", ctx.system_context)
         self.assertGreaterEqual(len(ctx.chips), 1)
+
+    def test_card_specific_context_and_tailored_chips(self) -> None:
+        state = BoardState(
+            generated_at="2026-12-01T12:00:00+00:00",
+            repo="omumuas/omumu",
+            runners=(
+                RunnerStatus(
+                    host="smia",
+                    state="working",
+                    feature="board-chat",
+                    issue_ref="#61",
+                    stage="implement",
+                    elapsed_minutes=14,
+                ),
+            ),
+            returned_to_human=(
+                IssueRef(
+                    number=77,
+                    title="Ambiguous billing rule",
+                    url="https://github.com/omumuas/omumu/issues/77",
+                    labels=("formann:status:returned-to-human",),
+                    diagnosis=DiagnosisResult(
+                        run_id="run-42",
+                        hypothesis="Missing Stripe webhook secret in fixture.",
+                        next_step="Clarify test fixture config.",
+                    ),
+                ),
+            ),
+            security_issues=(
+                IssueRef(
+                    number=88,
+                    title="Auth token rotation",
+                    url="https://github.com/omumuas/omumu/issues/88",
+                    labels=("security",),
+                ),
+            ),
+            tier1_batch_ready=(
+                ClassifiedPr(
+                    number=1383,
+                    title="Refactor helpers",
+                    url="https://github.com/omumuas/omumu/pull/1383",
+                    tier="TIER1_BATCH_MERGE",
+                ),
+            ),
+            tier2_human_eye=(
+                ClassifiedPr(
+                    number=1400,
+                    title="Stripe checkout flow",
+                    url="https://github.com/omumuas/omumu/pull/1400",
+                    tier="TIER2_HUMAN_EYE",
+                    reasons=("money/billing (Stripe.java)",),
+                ),
+            ),
+            triage_priority=(
+                IssueRef(
+                    number=201,
+                    title="Checkout 500 error",
+                    url="https://github.com/omumuas/omumu/issues/201",
+                    labels=("formann:status:needs-triage", "bug"),
+                ),
+            ),
+        )
+
+        # needs-triage issue
+        triage_ctx = ChatPolicy.build_thread_context("issue:201", state)
+        self.assertIn("Checkout 500 error", triage_ctx.system_context)
+        self.assertIn("https://github.com/omumuas/omumu/issues/201", triage_ctx.system_context)
+        self.assertIn("formann:status:needs-triage", triage_ctx.system_context)
+        triage_labels = [c.label for c in triage_ctx.chips]
+        self.assertIn("Run /triage", triage_labels)
+        self.assertIn("Grill this idea", triage_labels)
+        self.assertEqual(triage_ctx.disallowed_tools, DISALLOWED_CHAT_TOOLS)
+
+        # Returned to Human issue (includes 1-shot diagnosis)
+        ret_ctx = ChatPolicy.build_thread_context("issue:77", state)
+        self.assertIn("Ambiguous billing rule", ret_ctx.system_context)
+        self.assertIn("Missing Stripe webhook secret in fixture.", ret_ctx.system_context)
+        ret_labels = [c.label for c in ret_ctx.chips]
+        self.assertIn("Why did the runner stop?", ret_labels)
+        self.assertIn("Send back to runner", ret_labels)
+
+        # Security HITL issue
+        sec_ctx = ChatPolicy.build_thread_context("issue:88", state)
+        self.assertIn("Auth token rotation", sec_ctx.system_context)
+        self.assertIn("Why did the runner stop?", [c.label for c in sec_ctx.chips])
+
+        # Tier 2 PR
+        pr_ctx = ChatPolicy.build_thread_context("pr:1400", state)
+        self.assertIn("Stripe checkout flow", pr_ctx.system_context)
+        self.assertIn("TIER2_HUMAN_EYE", pr_ctx.system_context)
+        self.assertIn("money/billing (Stripe.java)", pr_ctx.system_context)
+        pr_labels = [c.label for c in pr_ctx.chips]
+        self.assertIn("Explain the risk", pr_labels)
+        self.assertIn("Inspect Proof Card", pr_labels)
+        self.assertIn("Squash-merge this PR", pr_labels)
+
+        # Active Runner
+        runner_ctx = ChatPolicy.build_thread_context("runner:smia", state)
+        self.assertIn("working", runner_ctx.system_context)
+        self.assertIn("board-chat", runner_ctx.system_context)
+        self.assertIn("#61", runner_ctx.system_context)
+        self.assertIn("implement", runner_ctx.system_context)
+        self.assertIn("14m", runner_ctx.system_context)
+        runner_labels = [c.label for c in runner_ctx.chips]
+        self.assertIn("What is it doing right now?", runner_labels)
+        self.assertIn("Tail recent runner log", runner_labels)
 
 
 class TestBoardChatBinding(unittest.TestCase):
@@ -139,6 +253,66 @@ class TestBoardChatBinding(unittest.TestCase):
             self.assertIn("--resume", cmd2)
             self.assertEqual(cmd2[cmd2.index("--resume") + 1], "sess-1")
             self.assertEqual(cmd2[cmd2.index("--disallowed-tools") + 1], "Edit,Write,NotebookEdit")
+
+    def test_per_card_thread_isolation_and_context_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            threads_dir = Path(tmp) / "threads"
+            state = BoardState(
+                generated_at="2026-12-01T12:00:00+00:00",
+                repo="omumuas/omumu",
+                triage_priority=(
+                    IssueRef(
+                        number=201,
+                        title="Checkout 500 error",
+                        url="https://github.com/omumuas/omumu/issues/201",
+                    ),
+                ),
+                tier2_human_eye=(
+                    ClassifiedPr(
+                        number=1400,
+                        title="Stripe checkout flow",
+                        url="https://github.com/omumuas/omumu/pull/1400",
+                        tier="TIER2_HUMAN_EYE",
+                        reasons=("money/billing (Stripe.java)",),
+                    ),
+                ),
+            )
+            seen_cmds: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], _cwd: Path | None) -> Iterator[str]:
+                seen_cmds.append(list(cmd))
+                idx = len(seen_cmds)
+                yield json.dumps({"type": "delta", "text": f"Reply {idx}", "session_id": f"sid-{idx}"}) + "\n"
+
+            binding = BoardChatBinding(
+                threads_dir=threads_dir,
+                cli_runner=fake_runner,
+                board_state_provider=lambda: state,
+            )
+
+            # Send chip prompt to issue:201
+            issue_thread = binding.get_thread("issue:201")
+            triage_chip = next(c for c in issue_thread.chips if c.label == "Run /triage")
+            list(binding.send_message("issue:201", triage_chip.prompt))
+
+            # Send chip prompt to pr:1400
+            pr_thread = binding.get_thread("pr:1400")
+            risk_chip = next(c for c in pr_thread.chips if c.label == "Explain the risk")
+            list(binding.send_message("pr:1400", risk_chip.prompt))
+
+            # Independent persisted history and session_id per card key
+            after_issue = binding.get_thread("issue:201")
+            after_pr = binding.get_thread("pr:1400")
+            self.assertEqual(after_issue.session_id, "sid-1")
+            self.assertEqual(after_pr.session_id, "sid-2")
+            self.assertEqual(len(after_issue.messages), 2)
+            self.assertEqual(after_issue.messages[0].text, "/triage #201")
+            self.assertEqual(len(after_pr.messages), 2)
+            self.assertIn("PR #1400", after_pr.messages[0].text)
+
+            # System prompt injected card-specific context into each CLI invocation
+            self.assertIn("Checkout 500 error", seen_cmds[0][seen_cmds[0].index("--append-system-prompt") + 1])
+            self.assertIn("money/billing (Stripe.java)", seen_cmds[1][seen_cmds[1].index("--append-system-prompt") + 1])
 
 
 class TestBoardChatHttpAndDrawer(unittest.TestCase):
@@ -250,6 +424,81 @@ class TestBoardChatHttpAndDrawer(unittest.TestCase):
         self.assertIn("textContent", html_out)
         self.assertNotIn("<script>alert(1)</script>", html_out)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+
+    def test_board_html_renders_card_chat_triggers_with_canonical_keys_and_xss_escaping(self) -> None:
+        state = BoardState(
+            generated_at="2026-12-01T12:00:00+00:00",
+            repo="omumuas/omumu",
+            runners=(RunnerStatus(host="smia", state="working", feature="board-chat"),),
+            watchdog_errors=(
+                HealthAlert(
+                    key="host:runner-down:smia",
+                    severity="error",
+                    title="Runner down",
+                    detail="stopped",
+                    action="restart",
+                ),
+            ),
+            returned_to_human=(
+                IssueRef(
+                    number=77,
+                    title='Need "decision" <script>xss()</script>',
+                    url="https://github.com/omumuas/omumu/issues/77",
+                ),
+            ),
+            security_issues=(
+                IssueRef(
+                    number=88,
+                    title="Security review",
+                    url="https://github.com/omumuas/omumu/issues/88",
+                ),
+            ),
+            tier1_batch_ready=(
+                ClassifiedPr(
+                    number=1383,
+                    title="Clean PR",
+                    url="https://github.com/omumuas/omumu/pull/1383",
+                    tier="TIER1_BATCH_MERGE",
+                ),
+            ),
+            tier2_human_eye=(
+                ClassifiedPr(
+                    number=1400,
+                    title="Billing PR",
+                    url="https://github.com/omumuas/omumu/pull/1400",
+                    tier="TIER2_HUMAN_EYE",
+                    reasons=("money/billing",),
+                ),
+            ),
+            triage_priority=(
+                IssueRef(
+                    number=201,
+                    title="Triage item",
+                    url="https://github.com/omumuas/omumu/issues/201",
+                ),
+            ),
+            triage_explore=(
+                IssueRef(
+                    number=202,
+                    title="Explore item",
+                    url="https://github.com/omumuas/omumu/issues/202",
+                ),
+            ),
+        )
+        html_out = render_board_html(state)
+        for expected_key in (
+            'data-thread-key="general"',
+            'data-thread-key="runner:smia"',
+            'data-thread-key="issue:77"',
+            'data-thread-key="issue:88"',
+            'data-thread-key="pr:1383"',
+            'data-thread-key="pr:1400"',
+            'data-thread-key="issue:201"',
+            'data-thread-key="issue:202"',
+        ):
+            self.assertIn(expected_key, html_out)
+        self.assertNotIn("<script>xss()</script>", html_out)
+        self.assertIn("&lt;script&gt;xss()&lt;/script&gt;", html_out)
 
 
 if __name__ == "__main__":
