@@ -29,6 +29,11 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
 - **`server/deploy/`** — Portable `systemd` user service/timer and
   `install-systemd.sh` for `smia` with safe `git pull --ff-only` self-updating
   preserving `~/.config/formann/outer-host.env`.
+- **`server/bindings/mcp_skills.py`** — `McpSkillsBinding` realizing
+  `serve_skills` (`io.modelcontextprotocol/skills`, SEP-2640: `skills/list` +
+  `resources/read` progressive disclosure), `serve_stdio`, and
+  Tailscale/localhost-only `create_http_server` (`validate_bind_host` refuses
+  `0.0.0.0` and public IPs).
 
 ## Primary flow
 
