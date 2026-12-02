@@ -314,7 +314,17 @@ def main(argv: list[str] | None = None) -> int:
             runners=runners,
             now_utc=dt.datetime.now(dt.timezone.utc),
         )
-        print(json.dumps(out.surface_result, indent=2))
+        summary = dict(out.surface_result)
+        if out.archived_features:
+            summary["archived_features"] = [
+                {
+                    "parent_number": r.parent_number,
+                    "slug": r.slug,
+                    "merged_pr_number": r.merged_pr_number,
+                }
+                for r in out.archived_features
+            ]
+        print(json.dumps(summary, indent=2))
         return 0
 
     return 1

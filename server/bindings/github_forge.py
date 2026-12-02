@@ -7,6 +7,7 @@ injectable command runner so contract tests run with zero live network calls.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -21,6 +22,8 @@ from server.core.policy import (
 )
 from server.core.verbs import (
     ChangedFile,
+    FeatureRef,
+    FeatureWorkItem,
     IssueRef,
     MergeResult,
     PublishedPr,
@@ -345,3 +348,169 @@ class GitHubForgeBinding:
         m = _ISSUE_NUMBER_FROM_URL_RE.search(url)
         num = int(m.group(1)) if m else 0
         return IssueRef(number=num, title=title, url=url, labels=tuple(labels))
+
+    def list_unarchived_features(self) -> list[FeatureRef]:
+        """List open unarchived `formann:feature` parents, resolving merged PRs for all-terminal candidates."""
+        if "/" not in self.repo:
+            return []
+        owner, name = self.repo.split("/", 1)
+        query = (
+            "query($owner:String!,$name:String!,$cursor:String){"
+            "repository(owner:$owner,name:$name){"
+            'issues(labels:["formann:feature"],states:[OPEN],first:100,after:$cursor){'
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{"
+            "number title state "
+            "labels(first:30){nodes{name}}"
+            "subIssues(first:100){pageInfo{hasNextPage} nodes{number state stateReason}}"
+            "}}}}"
+        )
+
+        raw_nodes: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(20):  # hard cap: 2,000 open feature parents
+            cmd = [
+                "gh",
+                "api",
+                "graphql",
+                "-F",
+                f"owner={owner}",
+                "-F",
+                f"name={name}",
+                "-f",
+                f"query={query}",
+            ]
+            if cursor:
+                cmd.extend(["-F", f"cursor={cursor}"])
+            rc, out, err = self._run(cmd, 25)
+            if rc != 0:
+                raise RuntimeError(f"gh api graphql list_unarchived_features failed: {err or rc}")
+            payload = json.loads(out or "{}")
+            issues_conn = ((payload.get("data") or {}).get("repository") or {}).get("issues") or {}
+            nodes = issues_conn.get("nodes") or []
+            if isinstance(nodes, list):
+                raw_nodes.extend(nodes)
+            page_info = issues_conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage") or not page_info.get("endCursor"):
+                break
+            cursor = str(page_info["endCursor"])
+
+        features: list[FeatureRef] = []
+        for node in raw_nodes:
+            labels = tuple(
+                str(lbl.get("name") or "")
+                for lbl in ((node.get("labels") or {}).get("nodes") or [])
+                if lbl.get("name")
+            )
+            if "formann:archived" in labels:
+                continue
+            slug = next(
+                (lbl[len("formann:slug:") :] for lbl in labels if lbl.startswith("formann:slug:")),
+                "",
+            )
+            if not slug:
+                continue
+
+            sub_conn = node.get("subIssues") or {}
+            has_more_subs = bool((sub_conn.get("pageInfo") or {}).get("hasNextPage", False))
+            sub_items = tuple(
+                FeatureWorkItem(
+                    number=int(s["number"]),
+                    state=str(s.get("state") or ""),
+                    state_reason=str(s.get("stateReason") or ""),
+                )
+                for s in (sub_conn.get("nodes") or [])
+            )
+
+            has_status_label = any(lbl.startswith("formann:status:") for lbl in labels)
+            all_subs_terminal = (
+                bool(sub_items)
+                and not has_more_subs
+                and not has_status_label
+                and all(
+                    s.state == "CLOSED" and s.state_reason in ("COMPLETED", "NOT_PLANNED")
+                    for s in sub_items
+                )
+            )
+
+            merged_pr_number: int | None = None
+            has_open_pr = False
+            if all_subs_terminal:
+                rc, out, _ = self._run(
+                    [
+                        "gh",
+                        "pr",
+                        "list",
+                        "--repo",
+                        self.repo,
+                        "--head",
+                        slug,
+                        "--state",
+                        "all",
+                        "--json",
+                        "number,state",
+                        "--limit",
+                        "10",
+                    ],
+                    20,
+                )
+                if rc == 0:
+                    prs = json.loads(out or "[]")
+                    has_open_pr = any(str(p.get("state") or "") == "OPEN" for p in prs)
+                    merged_nums = [
+                        int(p["number"])
+                        for p in prs
+                        if str(p.get("state") or "") == "MERGED" and p.get("number") is not None
+                    ]
+                    if merged_nums:
+                        merged_pr_number = max(merged_nums)
+
+            features.append(
+                FeatureRef(
+                    parent_number=int(node["number"]),
+                    slug=slug,
+                    title=str(node.get("title") or ""),
+                    parent_state=str(node.get("state") or "OPEN"),
+                    parent_labels=labels,
+                    sub_issues=sub_items,
+                    has_more_sub_issues=has_more_subs,
+                    merged_pr_number=merged_pr_number,
+                    has_open_pr=has_open_pr,
+                )
+            )
+        return features
+
+    def archive_feature(
+        self,
+        feature: FeatureRef,
+        *,
+        now_utc: dt.datetime | None = None,
+    ) -> bool:
+        """Execute BINDING.md's two-step archive: close completed first, then add `formann:archived`."""
+        parent = str(feature.parent_number)
+        rc, _, _ = self._run(
+            ["gh", "issue", "close", parent, "--repo", self.repo, "--reason", "completed"],
+            20,
+        )
+        if rc != 0:
+            return False
+        rc, _, _ = self._run(
+            ["gh", "issue", "edit", parent, "--repo", self.repo, "--add-label", "formann:archived"],
+            20,
+        )
+        if rc != 0:
+            return False
+
+        # Best-effort audit note on the archived parent (failure does not undo archive).
+        day = (now_utc or dt.datetime.now(dt.timezone.utc)).date().isoformat()
+        pr_clause = f" after PR #{feature.merged_pr_number} merged" if feature.merged_pr_number else ""
+        body = (
+            f"### Note — {day}\n\n"
+            "> *This was generated by AI during outer-host sweep.*\n\n"
+            f"Archived automatically{pr_clause} and all slices reached terminal state."
+        )
+        self._run(
+            ["gh", "issue", "comment", parent, "--repo", self.repo, "--body", body],
+            20,
+        )
+        return True

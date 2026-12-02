@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import unittest
 from typing import Sequence
@@ -17,7 +18,7 @@ from server.core.policy import (
     TIER1_BATCH_MERGE,
     TIER2_HUMAN_EYE,
 )
-from server.core.verbs import ChangedFile, OuterHostBindings
+from server.core.verbs import ChangedFile, FeatureRef, FeatureWorkItem, OuterHostBindings
 
 
 class RecordedCliRunner:
@@ -174,6 +175,97 @@ class TestGitHubForgeBinding(unittest.TestCase):
         self.assertEqual(out.pr.number, 205)
         self.assertEqual(out.evaluation.tier, TIER1_BATCH_MERGE)
         self.assertIsNone(out.merge_result)  # Phase 1: awaits 1-click batch merge on Board
+
+    def test_list_unarchived_features_queries_prs_only_for_all_terminal_candidates(self) -> None:
+        graphql_resp = {
+            "data": {
+                "repository": {
+                    "issues": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [
+                            {
+                                "number": 2473,
+                                "title": "Request log",
+                                "state": "OPEN",
+                                "labels": {"nodes": [{"name": "formann:feature"}, {"name": "formann:slug:request-log"}]},
+                                "subIssues": {
+                                    "pageInfo": {"hasNextPage": False},
+                                    "nodes": [{"number": 2474, "state": "CLOSED", "stateReason": "COMPLETED"}],
+                                },
+                            },
+                            {
+                                "number": 2440,
+                                "title": "Embeds",
+                                "state": "OPEN",
+                                "labels": {"nodes": [{"name": "formann:feature"}, {"name": "formann:slug:embeds"}]},
+                                "subIssues": {
+                                    "pageInfo": {"hasNextPage": False},
+                                    "nodes": [
+                                        {"number": 2441, "state": "CLOSED", "stateReason": "COMPLETED"},
+                                        {"number": 2447, "state": "OPEN", "stateReason": None},
+                                    ],
+                                },
+                            },
+                        ],
+                    }
+                }
+            }
+        }
+        runner = RecordedCliRunner(
+            [
+                (0, json.dumps(graphql_resp), ""),
+                (0, json.dumps([{"number": 2477, "state": "MERGED"}]), ""),
+            ]
+        )
+        forge = GitHubForgeBinding("omumuas/omumu", cmd_runner=runner)
+        features = forge.list_unarchived_features()
+
+        self.assertEqual(len(features), 2)
+        self.assertEqual(features[0].slug, "request-log")
+        self.assertEqual(features[0].merged_pr_number, 2477)
+        self.assertFalse(features[0].has_open_pr)
+        self.assertEqual(features[1].slug, "embeds")
+        self.assertIsNone(features[1].merged_pr_number)
+        # Only 1 gh pr list call (embeds was skipped because #2447 is still open)
+        self.assertEqual(len(runner.commands), 2)
+        self.assertIn("--head", runner.commands[1])
+        self.assertIn("request-log", runner.commands[1])
+
+    def test_archive_feature_closes_first_then_labels_then_comments(self) -> None:
+        runner = RecordedCliRunner([(0, "", ""), (0, "", ""), (0, "", "")])
+        forge = GitHubForgeBinding("omumuas/omumu", cmd_runner=runner)
+        feat = FeatureRef(
+            parent_number=2473,
+            slug="request-log",
+            title="Request log",
+            parent_labels=("formann:feature", "formann:slug:request-log"),
+            sub_issues=(FeatureWorkItem(number=2474, state="CLOSED", state_reason="COMPLETED"),),
+            merged_pr_number=2477,
+        )
+        ok = forge.archive_feature(feat, now_utc=dt.datetime(2026, 12, 2, 18, 30, tzinfo=dt.timezone.utc))
+        self.assertTrue(ok)
+        self.assertEqual(
+            runner.commands[0],
+            ["gh", "issue", "close", "2473", "--repo", "omumuas/omumu", "--reason", "completed"],
+        )
+        self.assertEqual(
+            runner.commands[1],
+            ["gh", "issue", "edit", "2473", "--repo", "omumuas/omumu", "--add-label", "formann:archived"],
+        )
+        self.assertEqual(runner.commands[2][:4], ["gh", "issue", "comment", "2473"])
+        self.assertIn("PR #2477 merged", runner.commands[2][-1])
+
+    def test_archive_feature_aborts_before_labeling_if_close_fails(self) -> None:
+        runner = RecordedCliRunner([(1, "", "api error")])
+        forge = GitHubForgeBinding("omumuas/omumu", cmd_runner=runner)
+        feat = FeatureRef(
+            parent_number=2473,
+            slug="request-log",
+            title="Request log",
+            merged_pr_number=2477,
+        )
+        self.assertFalse(forge.archive_feature(feat))
+        self.assertEqual(len(runner.commands), 1)
 
 
 if __name__ == "__main__":

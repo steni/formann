@@ -6,7 +6,7 @@ import datetime as dt
 import unittest
 from typing import Any, Sequence
 
-from server.core.orchestrator import HostOrchestrator
+from server.core.orchestrator import HostOrchestrator, is_feature_ready_to_archive
 from server.core.policy import (
     TIER1_AUTO_MERGE,
     TIER1_BATCH_MERGE,
@@ -17,6 +17,8 @@ from server.core.verbs import (
     BoardState,
     ChangedFile,
     DiagnosisResult,
+    FeatureRef,
+    FeatureWorkItem,
     HealthAlert,
     IssueRef,
     MergeResult,
@@ -271,6 +273,157 @@ class TestHostOrchestrator(unittest.TestCase):
         self.assertEqual(diag.invocations, ["run-42"])
         self.assertEqual(len(tick.diagnoses), 1)
         self.assertEqual(len(board.calls), 1)
+
+    def test_auto_archive_predicate_enforces_all_safety_invariants(self) -> None:
+        done = FeatureWorkItem(number=11, state="CLOSED", state_reason="COMPLETED")
+        wontfix = FeatureWorkItem(number=12, state="CLOSED", state_reason="NOT_PLANNED")
+        still_open = FeatureWorkItem(number=13, state="OPEN", state_reason="")
+
+        # Happy path: all sub-issues terminal + PR merged + no open PR
+        ready = FeatureRef(
+            parent_number=10,
+            slug="clean-feature",
+            title="Clean",
+            parent_labels=("formann:feature", "formann:slug:clean-feature"),
+            sub_issues=(done, wontfix),
+            merged_pr_number=99,
+            has_open_pr=False,
+        )
+        self.assertTrue(is_feature_ready_to_archive(ready))
+
+        # Blocked: one sub-issue still open (e.g. HITL check in prod)
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="partial",
+                    title="Partial",
+                    parent_labels=("formann:feature", "formann:slug:partial"),
+                    sub_issues=(done, still_open),
+                    merged_pr_number=99,
+                )
+            )
+        )
+
+        # Blocked: PR not yet merged
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="unmerged",
+                    title="Unmerged",
+                    parent_labels=("formann:feature", "formann:slug:unmerged"),
+                    sub_issues=(done,),
+                    merged_pr_number=None,
+                )
+            )
+        )
+
+        # Blocked: merged PR exists, but a follow-up PR is still open on the same slug
+        self.assertFalse(is_feature_ready_to_archive(ready, open_pr_heads=frozenset({"clean-feature"})))
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="reopened",
+                    title="Reopened",
+                    parent_labels=("formann:feature", "formann:slug:reopened"),
+                    sub_issues=(done,),
+                    merged_pr_number=99,
+                    has_open_pr=True,
+                )
+            )
+        )
+
+        # Blocked: open work-item parent (0 sub-issues, parent itself still open with status)
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="work-item",
+                    title="Work item",
+                    parent_state="OPEN",
+                    parent_labels=("formann:feature", "formann:slug:work-item", "formann:status:ready-for-human"),
+                    sub_issues=(),
+                    merged_pr_number=99,
+                )
+            )
+        )
+
+        # Blocked: empty open PRD waiting for /to-issues
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="empty-prd",
+                    title="Empty",
+                    parent_state="OPEN",
+                    parent_labels=("formann:feature", "formann:slug:empty-prd"),
+                    sub_issues=(),
+                    merged_pr_number=99,
+                )
+            )
+        )
+
+        # Blocked: truncated sub-issues pagination
+        self.assertFalse(
+            is_feature_ready_to_archive(
+                FeatureRef(
+                    parent_number=10,
+                    slug="huge",
+                    title="Huge",
+                    parent_labels=("formann:feature", "formann:slug:huge"),
+                    sub_issues=(done,),
+                    has_more_sub_issues=True,
+                    merged_pr_number=99,
+                )
+            )
+        )
+
+    def test_run_tick_auto_archives_only_merged_terminal_features(self) -> None:
+        done = FeatureWorkItem(number=201, state="CLOSED", state_reason="COMPLETED")
+        open_sub = FeatureWorkItem(number=301, state="OPEN", state_reason="")
+
+        class ArchivingFakeForge(FakeForgeBinding):
+            def __init__(self, features: list[FeatureRef], **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                self._features = features
+                self.archived: list[int] = []
+
+            def list_unarchived_features(self) -> list[FeatureRef]:
+                return list(self._features)
+
+            def archive_feature(self, feature: FeatureRef, *, now_utc: dt.datetime | None = None) -> bool:
+                self.archived.append(feature.parent_number)
+                return True
+
+        forge = ArchivingFakeForge(
+            features=[
+                FeatureRef(
+                    parent_number=200,
+                    slug="done-and-merged",
+                    title="Done",
+                    parent_labels=("formann:feature", "formann:slug:done-and-merged"),
+                    sub_issues=(done,),
+                    merged_pr_number=410,
+                ),
+                FeatureRef(
+                    parent_number=300,
+                    slug="hitl-remaining",
+                    title="HITL",
+                    parent_labels=("formann:feature", "formann:slug:hitl-remaining"),
+                    sub_issues=(done, open_sub),
+                    merged_pr_number=411,
+                ),
+            ]
+        )
+        orch = HostOrchestrator(OuterHostBindings(forge=forge, repo="example/repo"))
+        tick = orch.run_tick(now_utc=dt.datetime(2026, 12, 2, 18, 0, tzinfo=dt.timezone.utc))
+
+        self.assertEqual(forge.archived, [200])
+        self.assertEqual(len(tick.archived_features), 1)
+        self.assertEqual(tick.archived_features[0].slug, "done-and-merged")
+        self.assertEqual(tick.archived_features[0].merged_pr_number, 410)
 
 
 if __name__ == "__main__":

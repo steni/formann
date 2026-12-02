@@ -22,11 +22,13 @@ from server.core.policy import (
     evaluate_tier,
 )
 from server.core.verbs import (
+    ArchivedFeatureReceipt,
     AutoMergedReceipt,
     BoardState,
     ChangedFile,
     ClassifiedPr,
     DiagnosisResult,
+    FeatureRef,
     HealthAlert,
     IssueRef,
     MergeResult,
@@ -60,8 +62,48 @@ class PublishOutcome:
 class TickOutcome:
     board_state: BoardState
     auto_merged: list[AutoMergedReceipt] = field(default_factory=list)
+    archived_features: list[ArchivedFeatureReceipt] = field(default_factory=list)
     diagnoses: list[DiagnosisResult] = field(default_factory=list)
     surface_result: dict[str, Any] = field(default_factory=dict)
+
+
+_TERMINAL_CLOSE_REASONS = frozenset({"COMPLETED", "NOT_PLANNED"})
+
+
+def is_feature_ready_to_archive(
+    feature: FeatureRef,
+    *,
+    open_pr_heads: frozenset[str] = frozenset(),
+) -> bool:
+    """True iff every work item in the feature is terminal and its PR has merged with no open follow-up PR."""
+    if not feature.slug:
+        return False
+    if "formann:archived" in feature.parent_labels:
+        return False
+    if feature.merged_pr_number is None:
+        return False
+    if feature.has_open_pr or feature.slug in open_pr_heads:
+        return False
+    if feature.has_more_sub_issues:
+        return False
+
+    has_status_label = any(lbl.startswith("formann:status:") for lbl in feature.parent_labels)
+    if feature.parent_state == "OPEN" and has_status_label:
+        return False
+
+    if feature.sub_issues:
+        all_terminal = all(
+            sub.state == "CLOSED" and sub.state_reason in _TERMINAL_CLOSE_REASONS
+            for sub in feature.sub_issues
+        )
+        return all_terminal
+
+    # Single-issue work-item parent: only archive once the parent itself is already closed.
+    is_work_item_parent = any(
+        lbl.startswith("formann:type:") or lbl.startswith("formann:category:")
+        for lbl in feature.parent_labels
+    )
+    return feature.parent_state == "CLOSED" and is_work_item_parent
 
 
 class HostOrchestrator:
@@ -216,6 +258,37 @@ class HostOrchestrator:
                     )
                 )
 
+        # 1b. Auto-archive completed Formann features whose PR has merged (no hanging parents)
+        archived_features: list[ArchivedFeatureReceipt] = []
+        list_unarchived = getattr(self.bindings.forge, "list_unarchived_features", None)
+        archive_fn = getattr(self.bindings.forge, "archive_feature", None)
+        if callable(list_unarchived) and callable(archive_fn):
+            open_pr_heads = frozenset(
+                pr.head_ref
+                for pr in open_prs
+                if pr.number not in {r.number for r in newly_auto_merged}
+            )
+            try:
+                candidates = list_unarchived()
+            except Exception:
+                candidates = []
+            for feat in candidates:
+                if not is_feature_ready_to_archive(feat, open_pr_heads=open_pr_heads):
+                    continue
+                try:
+                    if archive_fn(feat, now_utc=now):
+                        archived_features.append(
+                            ArchivedFeatureReceipt(
+                                parent_number=feat.parent_number,
+                                slug=feat.slug,
+                                merged_pr_number=int(feat.merged_pr_number or 0),
+                                archived_at=now.isoformat(),
+                            )
+                        )
+                except Exception:
+                    # Graceful degradation: archiving errors never break Board rendering
+                    pass
+
         # 2. Optional bounded 1-shot diagnosis ONLY for unknown runner stops
         diagnoses: list[DiagnosisResult] = []
         if self.bindings.diagnostics is not None:
@@ -289,6 +362,7 @@ class HostOrchestrator:
         return TickOutcome(
             board_state=board_state,
             auto_merged=newly_auto_merged,
+            archived_features=archived_features,
             diagnoses=diagnoses,
             surface_result=surface_res,
         )

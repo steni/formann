@@ -96,6 +96,34 @@ class AutoMergedReceipt:
 
 
 @dataclass(frozen=True)
+class FeatureWorkItem:
+    number: int
+    state: str  # "OPEN" | "CLOSED"
+    state_reason: str = ""  # "COMPLETED" | "NOT_PLANNED" | ""
+
+
+@dataclass(frozen=True)
+class FeatureRef:
+    parent_number: int
+    slug: str
+    title: str
+    parent_state: str = "OPEN"  # "OPEN" | "CLOSED"
+    parent_labels: tuple[str, ...] = ()
+    sub_issues: tuple[FeatureWorkItem, ...] = ()
+    has_more_sub_issues: bool = False
+    merged_pr_number: int | None = None
+    has_open_pr: bool = False
+
+
+@dataclass(frozen=True)
+class ArchivedFeatureReceipt:
+    parent_number: int
+    slug: str
+    merged_pr_number: int
+    archived_at: str
+
+
+@dataclass(frozen=True)
 class RunnerStatus:
     host: str
     state: str  # "working" | "idle" | "down" | "unreachable"
