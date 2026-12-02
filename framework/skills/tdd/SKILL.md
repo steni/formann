@@ -1,119 +1,72 @@
 ---
 name: tdd
-description: Test-driven development with red-green-refactor loop. Use when user wants to build features or fix bugs using TDD, mentions "red-green-refactor", wants integration tests, or asks for test-first development.
+description: Judgment-based test-first development. Use red-green-refactor where it buys real signal (bugs, security/billing/state-machine invariants, shared primitives) and direct implement-plus-test cycles for patterned features.
 ---
 
-# Test-Driven Development
+# Test-Driven Development (Judgment-Based)
 
 ## Philosophy
 
 **Core principle**: Tests should verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't.
 
-**Good tests** are integration-style: they exercise real code paths through public APIs. They describe _what_ the system does, not _how_ it does it. A good test reads like a specification - "user can checkout with valid cart" tells you exactly what capability exists. These tests survive refactors because they don't care about internal structure.
+**Good tests** exercise real code paths through public APIs. They describe _what_ the system does, not _how_ it does it. A good test reads like a specification — "user can checkout with valid cart" tells you exactly what capability exists. These tests survive refactors because they don't care about internal structure.
 
-**Bad tests** are coupled to implementation. They mock internal collaborators, test private methods, or verify through external means (like querying a database directly instead of using the interface). The warning sign: your test breaks when you refactor, but behavior hasn't changed. If you rename an internal function and tests fail, those tests were testing implementation, not behavior.
+**Bad tests** are coupled to implementation. They mock internal collaborators, test private methods, or restate static configuration. The warning sign: your test breaks when you refactor, even though behavior hasn't changed.
 
 See `${CLAUDE_SKILL_DIR}/tests.md` for examples and `${CLAUDE_SKILL_DIR}/mocking.md` for mocking guidelines.
 
-## Anti-Pattern: Horizontal Slices
+## When to Use Strict Red → Green vs. Direct Implement + Test
 
-**DO NOT write all tests first, then all implementation.** This is "horizontal slicing" - treating RED as "write all tests" and GREEN as "write all code."
+Use test-first where it buys genuine signal — **not as a mechanical ritual** that burns extra build cycles on dummy stubs. If the project's `CLAUDE.md` specifies tighter or looser testing rules, honor the project's policy.
 
-This produces **crap tests**:
+### Use Strict Red → Green (failing test first) for:
+- **Bug fixes** — reproduce the failure first so the fix is proven against the real root cause.
+- **Security, tenant isolation, billing, concurrency, and state-machine invariants** — where subtle edge cases are expensive.
+- **Shared primitives and framework helpers** — tested thoroughly once so every caller inherits the guarantee.
 
-- Tests written in bulk test _imagined_ behavior, not _actual_ behavior
-- You end up testing the _shape_ of things (data structures, function signatures) rather than user-facing behavior
-- Tests become insensitive to real changes - they pass when behavior breaks, fail when behavior is fine
-- You outrun your headlights, committing to test structure before understanding the implementation
+### Write Implementation + Behavioral Tests Together (no ritual stub/red run) for:
+- **Patterned features and UI screens** built from established components/conventions — write the implementation and focused behavioral tests in one tight pass, then run the verification loop.
+- **Straightforward wiring, CRUD, and small refactors** — focus test assertions on domain branches, permissions, validation, and state transitions rather than re-testing mechanics already guaranteed by shared primitives.
 
-**Correct approach**: Vertical slices via tracer bullets. One test → one implementation → repeat. Each test responds to what you learned from the previous cycle. Because you just wrote the code, you know exactly what behavior matters and how to verify it.
+## Anti-Pattern: Bulk Speculative Tests
 
-```
-WRONG (horizontal):
-  RED:   test1, test2, test3, test4, test5
-  GREEN: impl1, impl2, impl3, impl4, impl5
-
-RIGHT (vertical):
-  RED→GREEN: test1→impl1
-  RED→GREEN: test2→impl2
-  RED→GREEN: test3→impl3
-  ...
-```
+**DO NOT write a giant batch of speculative tests before understanding the interface.** Whether working strict Red → Green or implement + test together, work in **vertical slices**: one coherent behavior slice → verify → next slice.
 
 ## Workflow
 
-### 1. Planning
+### 1. Planning (Interactive Only)
 
-When exploring the codebase, use the project's domain glossary so that test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching.
+When exploring the codebase, use the project's domain glossary so test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching.
 
-Before writing any code:
+- In **interactive** sessions where requirements are open, confirm the public interface and prioritized behaviors before writing code (look for deep modules — see `${CLAUDE_SKILL_DIR}/deep-modules.md` and `${CLAUDE_SKILL_DIR}/interface-design.md`).
+- In **AFK** runs (or when an Agent Brief already specifies the contract and acceptance criteria), **skip interactive confirmation** and proceed directly from the brief.
 
-- [ ] Confirm with user what interface changes are needed
-- [ ] Confirm with user which behaviors to test (prioritize)
-- [ ] Identify opportunities for deep modules — small interface, deep implementation (see `${CLAUDE_SKILL_DIR}/deep-modules.md`)
-- [ ] Design interfaces for testability (see `${CLAUDE_SKILL_DIR}/interface-design.md`)
-- [ ] List the behaviors to test (not implementation steps)
-- [ ] Get user approval on the plan
+### 2. Build & Verify in Vertical Slices
 
-Ask: "What should the public interface look like? Which behaviors are most important to test?"
-
-**You can't test everything.** Confirm with the user exactly which behaviors matter most. Focus testing effort on critical paths and complex logic, not every possible edge case.
-
-### 2. Tracer Bullet
-
-Write ONE test that confirms ONE thing about the system:
-
-```
-RED:   Write test for first behavior → test fails
-GREEN: Write minimal code to pass → test passes
-```
-
-This is your tracer bullet - proves the path works end-to-end.
-
-### The Cycle, Strictly
-
-Every RED→GREEN pair has three steps:
-
-1. **Skeleton** — write minimal stubs (classes, methods) that **compile** but return wrong/dummy values.
-2. **Red** — write the test. Run it. It must **fail with a wrong result**, not a compilation error. Show the failure output.
-3. **Green** — implement properly. Run the test. It must **pass**. Show the pass output.
-
-Both the red failure and the green pass must appear in the conversation. No skipping steps, no batching red and green together.
-
-### 3. Incremental Loop
-
-For each remaining behavior:
-
-```
-RED:   Write next test → fails
-GREEN: Minimal code to pass → passes
-```
+- **For strict Red → Green work:** write a failing test for the bug or invariant, run it to confirm it fails for the right reason (not a compile error), implement the minimal fix, and re-run until green.
+- **For patterned/straightforward work:** implement the slice cleanly alongside focused behavioral tests covering its real branches and edge cases, then run the targeted tests and convention checks.
 
 Rules:
+- Keep tests focused on observable behavior through public interfaces.
+- Don't re-test guarantees already held by shared primitives or structural checks.
+- Don't add speculative code or tests for unrequested features.
 
-- One test at a time
-- Only enough code to pass current test
-- Don't anticipate future tests
-- Keep tests focused on observable behavior
+### 3. Refactor on Green
 
-### 4. Refactor
+Once tests pass, inspect for cleanup (see `${CLAUDE_SKILL_DIR}/refactoring.md`):
 
-After all tests pass, look for refactor candidates (see `${CLAUDE_SKILL_DIR}/refactoring.md`):
-
-- [ ] Extract duplication
+- [ ] Extract real duplication
 - [ ] Deepen modules (move complexity behind simple interfaces)
-- [ ] Apply SOLID principles where natural
-- [ ] Consider what new code reveals about existing code
-- [ ] Run tests after each refactor step
+- [ ] Re-run targeted tests and convention checks after refactoring
 
-**Never refactor while RED.** Get to GREEN first.
+**Never refactor while failing.** Get green first.
 
-## Checklist Per Cycle
+## Checklist Per Slice
 
 ```
-[ ] Test describes behavior, not implementation
-[ ] Test uses public interface only
-[ ] Test would survive internal refactor
-[ ] Code is minimal for this test
-[ ] No speculative features added
+[ ] Test describes observable behavior, not internal wiring
+[ ] Test uses public interface only and survives internal refactor
+[ ] Bug fixes and high-risk invariants were reproduced/proven failing first
+[ ] No speculative features or redundant configuration-restating tests added
+[ ] Targeted tests and project checks ran green after the final edit
 ```

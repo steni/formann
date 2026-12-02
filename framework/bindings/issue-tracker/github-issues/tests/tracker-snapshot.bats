@@ -794,3 +794,62 @@ JSON
   assert_success
   [ "$(printf '%s\n' "$output" | jq -c '[.issues[] | [.ref, .eligible]]')" = '[["#11",false],["#12",false]]' ]
 }
+
+@test "formann:lane:fast emits lane on the issue and inherits from feature parent" {
+  export FIXTURE_RESPONSES_DIR="$BATS_TEST_TMPDIR/slug-lane-fast"
+  mkdir -p "$FIXTURE_RESPONSES_DIR"
+  cat >"$FIXTURE_RESPONSES_DIR/graphql-response.json" <<'JSON'
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 50,
+            "state": "OPEN",
+            "stateReason": null,
+            "labels": { "nodes": [
+              { "name": "formann:feature" },
+              { "name": "formann:slug:ui-wave" },
+              { "name": "formann:lane:fast" }
+            ] },
+            "blockedBy": { "nodes": [] },
+            "subIssues": {
+              "nodes": [
+                {
+                  "number": 51,
+                  "state": "OPEN",
+                  "stateReason": null,
+                  "labels": { "nodes": [
+                    { "name": "formann:status:ready-for-agent" },
+                    { "name": "formann:type:afk" },
+                    { "name": "formann:category:enhancement" }
+                  ] },
+                  "blockedBy": { "nodes": [] }
+                },
+                {
+                  "number": 52,
+                  "state": "OPEN",
+                  "stateReason": null,
+                  "labels": { "nodes": [
+                    { "name": "formann:status:ready-for-agent" },
+                    { "name": "formann:type:afk" },
+                    { "name": "formann:category:enhancement" },
+                    { "name": "formann:lane:standard" }
+                  ] },
+                  "blockedBy": { "nodes": [] }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+JSON
+
+  run "$TRACKER_SNAPSHOT" ui-wave
+  assert_success
+  [ "$(printf '%s\n' "$output" | jq -c '[.issues[] | [.ref, .lane]]')" = '[["#51","fast"],["#52","standard"]]' ]
+}

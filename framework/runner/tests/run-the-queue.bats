@@ -1695,6 +1695,25 @@ EOF
   [[ "$RESOLVED_MANIFEST" == *"find-and-fix"*"find-and-fix.md"* ]]
 }
 
+@test "check_manifest and manifest_for_issue — fast-lane manifest selected for lane=fast issues" {
+  HOST_REPO="$BATS_TEST_TMPDIR/with-fast-manifest"
+  mkdir -p "$HOST_REPO/runner"
+  printf 'find-and-fix.md\nreview-and-gate.md\n' >"$HOST_REPO/$RUNNER_MANIFEST_FILE"
+  printf 'review-and-gate.md\n' >"$HOST_REPO/$RUNNER_FAST_MANIFEST_FILE"
+  trap - EXIT
+
+  check_manifest
+  [ -n "$RESOLVED_MANIFEST" ]
+  [ -n "$RESOLVED_FAST_MANIFEST" ]
+
+  local snap='{"feature":"ui-wave","issues":[{"ref":"#51","nn":"51","lane":"fast"},{"ref":"#52","nn":"52"}]}'
+  local m_fast m_std
+  m_fast="$(manifest_for_issue "51" "$snap")"
+  m_std="$(manifest_for_issue "52" "$snap")"
+  [ "$m_fast" = "$RESOLVED_FAST_MANIFEST" ]
+  [ "$m_std" = "$RESOLVED_MANIFEST" ]
+}
+
 @test "check_manifest — malformed manifest entry fails with the manifest invariant message" {
   HOST_REPO="$BATS_TEST_TMPDIR/bad-manifest"
   mkdir -p "$HOST_REPO/runner"

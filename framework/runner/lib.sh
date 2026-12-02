@@ -148,6 +148,7 @@ RUNNER_CONSUMER_PROMPTS_DIR="runner"
 # A pre-flight invariant verifies the file's presence and validity before
 # the loop starts.
 RUNNER_MANIFEST_FILE="${RUNNER_CONSUMER_PROMPTS_DIR}/manifest.md"
+RUNNER_FAST_MANIFEST_FILE="${RUNNER_CONSUMER_PROMPTS_DIR}/manifest-fast.md"
 
 # Consumer-repo-relative path to the post-drain steps manifest: host-side
 # steps the runner runs once a feature has drained, before it releases the

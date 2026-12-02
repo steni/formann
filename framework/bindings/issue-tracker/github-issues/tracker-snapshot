@@ -396,10 +396,12 @@ _statuses=()
 _categories=()
 _types=()
 _runners=()
+_lanes=()
 _blocked_flat=()   # all blocked_by refs across all issues, concatenated
 _blocked_counts=() # number of blocked_by refs for each issue
 
 _parent_runner="$(printf '%s' "$_parents" | jq -r '[.[0].labels.nodes[]?.name | select(startswith("formann:runner:")) | ltrimstr("formann:runner:") | ascii_downcase] | first // ""')"
+_parent_lane="$(printf '%s' "$_parents" | jq -r '[.[0].labels.nodes[]?.name | select(startswith("formann:lane:")) | ltrimstr("formann:lane:") | ascii_downcase] | first // ""')"
 
 _done_nums=""  # space-delimited list of done issue numbers (for eligibility)
 
@@ -438,6 +440,13 @@ if [ -n "$_issue_json" ]; then
       _runner_pin="$_parent_runner"
     fi
 
+    # Derive optional lane (`formann:lane:<name>`, e.g. `fast`), inheriting from parent if unset.
+    _lane_raw="$(printf '%s' "$_label_names" | (grep '^formann:lane:' || true) | head -1 | sed 's/^formann:lane://')"
+    _lane="$(printf '%s' "$_lane_raw" | tr '[:upper:]' '[:lower:]')"
+    if [ -z "$_lane" ]; then
+      _lane="$_parent_lane"
+    fi
+
     # Extract #N blocker refs from the native blockedBy connection.
     _refs_text="$(printf '%s' "$_sub" | jq -r '.blockedBy.nodes[]?.number | "#" + tostring')"
     _ref_count=0
@@ -454,6 +463,7 @@ if [ -n "$_issue_json" ]; then
     _categories[${#_categories[@]}]="$_category"
     _types[${#_types[@]}]="$_type"
     _runners[${#_runners[@]}]="$_runner_pin"
+    _lanes[${#_lanes[@]}]="$_lane"
     _blocked_counts[${#_blocked_counts[@]}]="$_ref_count"
 
     if [ "$_status" = "done" ]; then
@@ -493,6 +503,7 @@ for (( _i=0; _i < _issue_count; _i++ )); do
   _category="${_categories[$_i]}"
   _type="${_types[$_i]}"
   _runner_pin="${_runners[$_i]}"
+  _lane="${_lanes[$_i]}"
   _count="${_blocked_counts[$_i]}"
 
   # Collect this issue's blocked_by refs.
@@ -530,7 +541,11 @@ for (( _i=0; _i < _issue_count; _i++ )); do
     printf '%s' "$_ref" | jq -Rs '.'
   done
   printf ']'
-  printf ',"eligible":%s}' "$_eligible"
+  printf ',"eligible":%s' "$_eligible"
+  if [ -n "$_lane" ]; then
+    printf ',"lane":%s' "$(printf '%s' "$_lane" | jq -Rs '.')"
+  fi
+  printf '}'
 done
 
 printf ']}\n'

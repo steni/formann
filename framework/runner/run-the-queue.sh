@@ -1281,6 +1281,7 @@ RUNNER_CLAIM_LOST=""          # 'taken-over-by <machine>' once a heartbeat found
 RUN_SWEPT_REFS=()     # parking refs deleted by sweep_stale_parking_refs; populated during pre-flight
 DISCOVERY_JSON=""     # populated by check_discovery pre-flight invariant
 RESOLVED_MANIFEST=""  # populated by check_manifest pre-flight invariant; tab-delimited label<TAB>path pairs
+RESOLVED_FAST_MANIFEST=""  # optional fast-lane manifest (runner/manifest-fast.md) for formann:lane:fast issues
 # Idle loop (--idle) state. RUN_PASS_DIR is where the current pass's per-issue
 # artifacts land (`<run-dir>/pass-<NNNN>`); empty without --idle, so dispatches
 # write to RUN_DIR as before. RUN_PASSES is the pass index (`n|stop reason|
@@ -2255,6 +2256,32 @@ check_manifest() {
   # holds only the valid tab-delimited pairs (stderr is empty).
   if ! RESOLVED_MANIFEST="$(resolve_manifest "$manifest_text" "$HERE/steps" "$(judges_dir)/$RUNNER_CONSUMER_PROMPTS_DIR" 2>&1)"; then
     fail_invariant "manifest" "$RESOLVED_MANIFEST"
+  fi
+  RESOLVED_FAST_MANIFEST=""
+  local fast_manifest_path
+  fast_manifest_path="$(judges_dir)/$RUNNER_FAST_MANIFEST_FILE"
+  if [ -f "$fast_manifest_path" ]; then
+    local fast_manifest_text
+    fast_manifest_text="$(cat "$fast_manifest_path")"
+    if ! RESOLVED_FAST_MANIFEST="$(resolve_manifest "$fast_manifest_text" "$HERE/steps" "$(judges_dir)/$RUNNER_CONSUMER_PROMPTS_DIR" 2>&1)"; then
+      fail_invariant "manifest" "$RESOLVED_FAST_MANIFEST"
+    fi
+  fi
+}
+
+# Select the post-implement manifest for an issue based on its optional `lane`
+# field in the tracker snapshot (`formann:lane:fast` → RESOLVED_FAST_MANIFEST
+# when present, otherwise RESOLVED_MANIFEST).
+manifest_for_issue() {
+  local nn="$1" snap_json="$2"
+  local lane=""
+  if [ -n "$snap_json" ]; then
+    lane="$(printf '%s' "$snap_json" | jq -r --arg nn "$nn" '(.issues // [])[] | select(.nn == $nn) | .lane // ""' 2>/dev/null | head -1)"
+  fi
+  if [ "$lane" = "fast" ] && [ -n "$RESOLVED_FAST_MANIFEST" ]; then
+    printf '%s' "$RESOLVED_FAST_MANIFEST"
+  else
+    printf '%s' "$RESOLVED_MANIFEST"
   fi
 }
 
@@ -4310,12 +4337,14 @@ dispatch_one() {
     return 0
   fi
 
+  local issue_manifest
+  issue_manifest="$(manifest_for_issue "$nn" "$post_implement_json")"
   walk_post_implement_steps \
     "$feature" "$nn" "$ref" \
     "$run_dir" "$log_dir" "$log_basename" \
     "$post_implement_json" \
     "$impl_label" "$impl_duration" "$impl_attempts" \
-    "$RESOLVED_MANIFEST"
+    "$issue_manifest"
 }
 
 # Re-run the post-implement walk of an issue whose walk ended Blocked on an
@@ -4357,10 +4386,12 @@ retry_blocked_walk() {
     return 1
   fi
 
+  local issue_manifest
+  issue_manifest="$(manifest_for_issue "$nn" "$pre_json")"
   local start_label="$step" label _path found=0
   while IFS=$'\t' read -r label _path; do
     [ "$label" = "$step" ] && { found=1; break; }
-  done <<< "$RESOLVED_MANIFEST"
+  done <<< "$issue_manifest"
   if [ "$found" -eq 0 ]; then
     echo "runner: retry_blocked_walk: blocked step '$step' is not in the manifest; re-running the whole walk for $ref" >&2
     start_label=""
@@ -4375,7 +4406,7 @@ retry_blocked_walk() {
     "$run_dir" "$log_dir" "$log_basename" \
     "$pre_json" \
     "in-review" 0 1 \
-    "$RESOLVED_MANIFEST" "$start_label"
+    "$issue_manifest" "$start_label"
 }
 
 # === Run entry points ======================================================

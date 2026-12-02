@@ -37,6 +37,8 @@ Triage exists to resolve open questions so the issue can leave with a decided ty
 
 Optional **runner pinning**: if the maintainer asks for a specific runner host or non-Claude agent (e.g. "run this on smia", "pin to antigravity", or "I'll run this manually"), add a `formann:runner:<target>` label (such as `formann:runner:smia`, `formann:runner:omumu.local`, or `formann:runner:manual`) to the issue or feature parent. AFK runners skip any issue whose `formann:runner:<target>` does not match their own machine name.
 
+Optional **fast-lane (`formann:lane:fast`)**: for patterned, well-scoped slices where the architecture and conventions are already settled (e.g. migrating sibling pages onto an established UI component library, adding a ratcheted lint/architecture check, or routine single-slice fixes), add `formann:lane:fast` to the issue or its feature parent. Fast-lane issues skip `/grill-with-docs` and PRD ceremony — publish a compact Agent Brief (Summary, Pattern/Reference, Acceptance Criteria, Out of Scope) directly to `ready-for-agent`, and the AFK runner will walk the repo's lightweight `runner/manifest-fast.md` when present (falling back to `runner/manifest.md` otherwise).
+
 ## Invocation
 
 The maintainer invokes `/triage` and describes what they want in natural language. Interpret the request and act. Examples:
