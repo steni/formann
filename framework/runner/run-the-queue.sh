@@ -1950,6 +1950,10 @@ ensure_runner_checkout_on_branch() {
       echo "runner: ensure_runner_checkout_on_branch: git reset --hard HEAD failed" >&2
       return 1
     fi
+    if ! git -C "$HOST_CHECKOUT" clean -fdq -e .formann >&2; then
+      echo "runner: ensure_runner_checkout_on_branch: git clean -fd failed" >&2
+      return 1
+    fi
   fi
 
   # Read the parking-ref tip directly from host's .git. The runner-checkout's
