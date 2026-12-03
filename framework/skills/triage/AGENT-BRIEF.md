@@ -41,6 +41,8 @@ Mark criteria that genuinely cannot be agent-verified — sensory judgement, ext
 
 - **Example:** `- [ ] Layout reads naturally on a 13" laptop screen [human]`
 
+Never put ephemeral, uncommitted, or gitignored process steps (for example sketching in a gitignored `.ui-sketches/` directory or "run tool X before editing Y") into **Acceptance criteria** — `review-claims` verifies committed artifacts, tests, and evidence, so gitignored workflow steps create false rework cycles. Keep workflow instructions in a `Process` note or project docs instead.
+
 ### Explicit scope boundaries
 
 State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features.
