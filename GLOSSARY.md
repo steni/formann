@@ -75,7 +75,7 @@ A single autonomous run of `/implement` (or `review-and-gate`) inside a sandbox 
 _Avoid_: "execution", "agent run"
 
 **Feature dispatch**:
-A **Dispatch** on a feature's branch as a whole rather than on one issue: one sandboxed `claude` turn in the **Runner-checkout** at the feature's tip, started by a **Post-drain phase** step, whose commits the **Runner** propagates and fast-forwards to the **Shared remote** like any other **Dispatch**'s. The only way agent work runs after a drain.
+A **Dispatch** on a feature's branch as a whole rather than on one issue: one sandboxed `claude` turn in the **Runner-checkout** at the feature's tip, started by a **Post-drain phase** step, whose commits the **Runner** propagates and fast-forwards to the **Shared remote** like any other **Dispatch**'s. The only way agent work is meant to run after a drain (ADR-0012); the runner does not have it yet, and a `.md` post-drain entry still runs on the host.
 _Avoid_: "sandbox turn", "branch dispatch"
 
 **Dockerfile**:
@@ -110,7 +110,7 @@ The GitHub identity (a GitHub App, or a machine user) the **Runner** writes as, 
 _Avoid_: "bot", "the runner's token" (there are two)
 
 **Auto-merge opt-in**:
-The maintainer's decision, taken while grilling a feature or in `/to-prd`, that its Proof may be merged without a person: a ref on the **Shared remote** (`refs/formann/auto-merge/<feature>`) pushed from the maintainer's own session, announced by a Note on the feature issue. Only the maintainer can grant it, since the sandbox cannot push; the branch can only take it away (a protected path changed, a check failed, a claim not shown), and then the Proof waits for a person. A feature without one is never auto-merged.
+The maintainer's decision, taken while grilling a feature or in `/to-prd`, that its Proof may be merged without a person: a ref on the **Shared remote** (`refs/formann/auto-merge/<feature>`) pushed from the maintainer's own session, announced by a Note on the feature issue. It belongs to the parent it was granted for, so a later feature of the same slug does not inherit it. Only the maintainer can grant it once the sandbox runs as the **Runner identity**, which cannot push (ADR-0014; until then a **Dispatch** could push the ref); the branch can only take it away (a protected path changed, a check failed, a claim not shown), and then the Proof waits for a person. A feature without one is never auto-merged.
 _Avoid_: "auto-merge label" (a label is something a **Dispatch** could set), "auto-ship" (merging is not releasing)
 
 **Runner's Formann**:

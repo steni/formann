@@ -27,7 +27,8 @@ other.
 
 The opt-in is an **Auto-merge opt-in**, a ref on the **Shared remote** (`refs/formann/auto-merge/<feature>`) that the
 maintainer's interactive session pushes during grilling or `/to-prd`, with a Note on the feature issue saying so for
-people. The sandbox's token cannot push (ADR-0014), so no **Dispatch** can opt its own feature in; deleting the ref
+people. Once the sandbox runs as the **Runner identity** its token cannot push (ADR-0014), so no **Dispatch** can opt
+its own feature in; deleting the ref
 revokes it.
 
 ## Considered options
@@ -48,3 +49,18 @@ revokes it.
   whose implementer touched checkout code waits for a person, and says why.
 - Without protected judging paths, auto-merge would let a **Dispatch** rewrite its own judges and the host code the
   **Judges checkout** supplies, one merge later (ADR-0012).
+
+## Not built yet
+
+The Outer Host (`server/`) is what merges. It requires the **Auto-merge opt-in**, granted for the feature's own parent;
+passed checks on the sha it classified, to which the merge is pinned; and no protected path (`.claude/`, `runner/`,
+`docs/formann/`, CI configuration, and the consumer's `AUTO_MERGE_PROTECTED_PATHS`). It does not yet check:
+
+- that the default branch requires those checks (condition 1), only that they passed;
+- that the branch review converged and every re-judged claim is shown (condition 2): it reads the proof block of the
+  pull request's body, which is whatever the pull request's author wrote;
+- that the feature has no HITL issue (condition 3);
+- the consumer's track record (condition 5).
+
+It merges with the host's `gh`, not as a **Runner identity**, and until ADR-0014 is built a **Dispatch** can push the
+opt-in itself. `AUTO_MERGE_TIER1` should stay off until these hold.

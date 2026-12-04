@@ -29,3 +29,10 @@ anyone (a mention in the Note, a review request on the Proof) and can approve wh
 - The github-issues binding's `sandbox-env` mints or reads the **Runner identity**'s sandbox token instead of the
   maintainer's; a consumer without a **Runner identity** keeps today's behaviour, and the binding says plainly that the
   sandbox can then push.
+
+## Not built yet
+
+No **Runner identity** exists in the code. The github-issues binding's `sandbox-env` hands every **Dispatch** the host's
+own token, which its README says must hold `repo` scope. A **Dispatch** can therefore push branches and refs
+(`refs/formann/auto-merge/*` and the **Post-drain mark**s among them), open and merge pull requests, and comment as the
+maintainer. Every guarantee in ADR-0012, ADR-0013 and ADR-0015 that says "the sandbox cannot" waits on this.

@@ -41,7 +41,10 @@
 #
 # How it ends, recorded as a mark at the tip so every machine sees it:
 #   - every step ok  → the ok mark at the tip as it stands when the phase
-#                      ends (a step may have pushed commits).
+#                      ends (a step may have pushed commits). The runner
+#                      cannot tell a step's commits from anyone else's: a
+#                      commit pushed to the feature while the phase ran is
+#                      under the ok mark too, though no step read it.
 #   - a step failed  → a Note on the feature's parent naming the step, its
 #                      outcome and its log, then the failed mark at the tip.
 #   - a step Blocked → a `Blocked` comment on the feature's parent naming the

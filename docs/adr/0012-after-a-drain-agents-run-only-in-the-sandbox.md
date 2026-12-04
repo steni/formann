@@ -45,3 +45,12 @@ propagation, and the host does only what needs host credentials: the push and th
 - A **Feature dispatch** mounts the **Judges checkout**'s hook configuration (`.claude/settings.json`, `.claude/hooks/`) as well as its reviewers, for issue dispatches too: hooks judge a dispatch, so a branch must not weaken its own.
 - The meaning of a `.md` post-drain entry changes from a host prompt to a **Feature dispatch**. No consumer declared
   one, so nothing migrates.
+
+## Not built yet
+
+- A `.md` post-drain entry still runs as `claude -p --dangerously-skip-permissions` on the host, in the host repo
+  (`framework/runner/post-drain.sh`). No **Feature dispatch** exists in the runner.
+- A **Post-drain command** is resolved from the **Judges checkout**, and from the host repo when there is none. Nothing
+  refuses to run a privileged step on that fallback.
+- The sandbox's tracker token still has `repo` scope (ADR-0014), and the container still mounts the
+  **Runner-checkout**'s `.git/` read-write.

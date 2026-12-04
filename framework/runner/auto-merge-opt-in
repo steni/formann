@@ -8,8 +8,9 @@
 #   in the maintainer's own session, with the maintainer's own git
 #   credentials. `/to-prd` calls `grant` when the grilling said a feature may
 #   be merged without a person; the maintainer runs `revoke` (or `grant`) by
-#   hand. The runner only ever reads it: no runner code path calls `grant` or
-#   `revoke`, and a Dispatch could not push the ref anyway (ADR-0014).
+#   hand. No runner code path calls `grant` or `revoke`. A Dispatch cannot
+#   push the ref once the sandbox runs as the Runner identity (ADR-0014);
+#   with the host's own `repo`-scope token in the sandbox, it can.
 #
 #   The opt-in is the ref `refs/formann/auto-merge/<feature>` on the Shared
 #   remote ($RUNNER_SHARED_REMOTE, default `origin`), pointing at a small
