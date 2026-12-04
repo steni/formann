@@ -106,6 +106,82 @@ opt_in() {
   [ "$(notes)" = "1" ]
 }
 
+# The parent an opt-in on the Shared remote was granted for.
+recorded_parent() {
+  git -C "$SHARED" log -1 --format=%B "refs/formann/auto-merge/$1" | sed -n 's/^parent: //p'
+}
+
+notes_on() {
+  if [ -f "$GH_LOG.comments" ]; then grep -c "^=== #$1\$" "$GH_LOG.comments" || true; else echo 0; fi
+}
+
+@test "grant records the parent the opt-in was granted for" {
+  run opt_in grant alpha
+  assert_success
+  [ "$(recorded_parent alpha)" = "#12" ]
+}
+
+@test "an opt-in granted for an earlier feature of the same slug is not this feature's — read says not-opted-in" {
+  opt_in grant alpha
+  export GH_PARENTS=$'40\n'
+
+  run opt_in read alpha
+  assert_success
+  assert_output "not-opted-in"
+}
+
+@test "an opt-in whose feature has no open parent any more — read says not-opted-in" {
+  opt_in grant alpha
+  export GH_PARENTS=""
+
+  run opt_in read alpha
+  assert_success
+  assert_output "not-opted-in"
+}
+
+@test "grant over an earlier feature's opt-in replaces it: a new ref for the new parent, and a Note there" {
+  opt_in grant alpha
+  local before; before="$(remote_ref refs/formann/auto-merge/alpha)"
+  export GH_PARENTS=$'40\n'
+
+  run opt_in grant alpha
+  assert_success
+  assert_output "granted"
+  [ "$(remote_ref refs/formann/auto-merge/alpha)" != "$before" ]
+  [ "$(recorded_parent alpha)" = "#40" ]
+  [ "$(notes_on 40)" = "1" ]
+
+  run opt_in read alpha
+  assert_output "opted-in"
+}
+
+@test "an opt-in that records no parent is nobody's — read says not-opted-in, grant replaces it" {
+  local tree commit
+  tree="$(git -C "$HOST" mktree </dev/null)"
+  commit="$(printf 'formann auto-merge opt-in\n\nfeature: alpha\n' | git -C "$HOST" commit-tree "$tree")"
+  git -C "$HOST" push --quiet origin "$commit:refs/formann/auto-merge/alpha"
+
+  run opt_in read alpha
+  assert_output "not-opted-in"
+
+  run opt_in grant alpha
+  assert_output "granted"
+  [ "$(recorded_parent alpha)" = "#12" ]
+}
+
+@test "a tracker that can't be reached — read exits 3 rather than answer" {
+  opt_in grant alpha
+  cat >"$FAKE_BIN/gh" <<'SHIM'
+#!/usr/bin/env bash
+echo "HTTP 502" >&2
+exit 1
+SHIM
+
+  run opt_in read alpha
+  [ "$status" -eq 3 ]
+  refute_output --partial "opted-in"
+}
+
 @test "revoke then read — the ref is deleted, read says not-opted-in, a second Note on the parent" {
   opt_in grant alpha >/dev/null
   run --separate-stderr opt_in revoke alpha

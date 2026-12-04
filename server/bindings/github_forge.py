@@ -113,6 +113,8 @@ def extract_embedded_proof(body: str) -> dict[str, Any] | None:
 
 
 _FEATURE_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+_SHA_RE = re.compile(r"[0-9a-f]{6,64}")
+_OPT_IN_PARENT_RE = re.compile(r"^parent: #([1-9][0-9]*)\s*$", re.MULTILINE)
 
 
 class GitHubForgeBinding:
@@ -313,8 +315,11 @@ class GitHubForgeBinding:
         """Whether the feature whose branch is `head_ref` holds an Auto-merge opt-in (ADR-0015).
 
         The opt-in is the exact ref `refs/formann/auto-merge/<feature>` on the
-        remote. A head that is not a feature slug, a missing ref and an
-        unreadable remote all answer False.
+        remote, and it belongs to the parent it was granted for: the issue its
+        commit names must be this slug's feature parent and not archived, or
+        the ref is one an earlier feature of the slug left behind. A head that
+        is not a feature slug, a missing ref and anything that cannot be read
+        all answer False.
         """
         if not _FEATURE_SLUG_RE.fullmatch(head_ref or ""):
             return False
@@ -322,8 +327,36 @@ class GitHubForgeBinding:
         rc, out, _ = self._run(["git", "ls-remote", self.remote, ref], 20)
         if rc != 0:
             return False
-        return any(
-            line.split("\t", 1)[1:] == [ref] for line in (out or "").splitlines()
+        shas = [
+            line.split("\t", 1)[0]
+            for line in (out or "").splitlines()
+            if line.split("\t", 1)[1:] == [ref]
+        ]
+        if not shas or not _SHA_RE.fullmatch(shas[0]):
+            return False
+
+        rc, message, _ = self._run(
+            ["gh", "api", f"repos/{self.repo}/git/commits/{shas[0]}", "--jq", ".message"], 20
+        )
+        if rc != 0:
+            return False
+        granted_for = _OPT_IN_PARENT_RE.search(message or "")
+        if granted_for is None:
+            return False
+
+        rc, out, _ = self._run(
+            ["gh", "issue", "view", granted_for.group(1), "--repo", self.repo, "--json", "labels"], 20
+        )
+        if rc != 0:
+            return False
+        try:
+            labels = {str(label.get("name") or "") for label in json.loads(out or "{}").get("labels") or ()}
+        except (ValueError, AttributeError):
+            return False
+        return (
+            "formann:feature" in labels
+            and f"formann:slug:{head_ref}" in labels
+            and "formann:archived" not in labels
         )
 
     def list_issues(self, label: str) -> list[IssueRef]:

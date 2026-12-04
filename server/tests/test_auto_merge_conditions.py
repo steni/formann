@@ -276,11 +276,24 @@ class TestGitHubForgeOptInAndPinnedMerge(unittest.TestCase):
 
         return GitHubForgeBinding("example/repo", cmd_runner=run), calls
 
-    def test_opt_in_is_the_exact_ref_on_the_remote(self) -> None:
-        ref = "refs/formann/auto-merge/feature-a"
-        forge, calls = self.forge({"ls-remote": (0, f"abc123\t{ref}\n", "")})
+    REF = "refs/formann/auto-merge/feature-a"
+    COMMIT = "formann auto-merge opt-in\n\nfeature: feature-a\nparent: #12\ngranted-by: m\n"
+
+    def opt_in_forge(self, **overrides: tuple[int, str, str]):
+        """A forge whose remote holds feature-a's opt-in, granted for its unarchived parent #12."""
+        labels = '{"labels": [{"name": "formann:feature"}, {"name": "formann:slug:feature-a"}]}'
+        responses = {
+            "ls-remote": (0, f"abc123\t{self.REF}\n", ""),
+            "git/commits/abc123": (0, self.COMMIT, ""),
+            "issue view 12": (0, labels, ""),
+        }
+        responses.update(overrides)
+        return self.forge(responses)
+
+    def test_opt_in_is_the_exact_ref_granted_for_the_features_own_parent(self) -> None:
+        forge, calls = self.opt_in_forge()
         self.assertTrue(forge.auto_merge_opted_in("feature-a"))
-        self.assertEqual(calls[0], ["git", "ls-remote", "origin", ref])
+        self.assertEqual(calls[0], ["git", "ls-remote", "origin", self.REF])
 
     def test_no_ref_a_longer_ref_or_an_unreadable_remote_is_not_opted_in(self) -> None:
         for response in (
@@ -289,7 +302,26 @@ class TestGitHubForgeOptInAndPinnedMerge(unittest.TestCase):
             (128, "", "fatal: unable to access"),
         ):
             with self.subTest(response=response):
-                forge, _ = self.forge({"ls-remote": response})
+                forge, _ = self.opt_in_forge(**{"ls-remote": response})
+                self.assertFalse(forge.auto_merge_opted_in("feature-a"))
+
+    def test_an_opt_in_left_by_an_earlier_feature_of_the_slug_opts_nothing_in(self) -> None:
+        archived = (
+            '{"labels": [{"name": "formann:feature"}, {"name": "formann:slug:feature-a"},'
+            ' {"name": "formann:archived"}]}'
+        )
+        other_slug = '{"labels": [{"name": "formann:feature"}, {"name": "formann:slug:feature-b"}]}'
+        not_a_feature = '{"labels": [{"name": "formann:slug:feature-a"}]}'
+        for name, override in (
+            ("its parent is archived", {"issue view 12": (0, archived, "")}),
+            ("its parent is another feature's", {"issue view 12": (0, other_slug, "")}),
+            ("its parent is no feature parent", {"issue view 12": (0, not_a_feature, "")}),
+            ("its parent cannot be read", {"issue view 12": (1, "", "HTTP 502")}),
+            ("it records no parent", {"git/commits/abc123": (0, "formann auto-merge opt-in\n\nfeature: feature-a\n", "")}),
+            ("its commit cannot be read", {"git/commits/abc123": (1, "", "HTTP 404")}),
+        ):
+            with self.subTest(name):
+                forge, _ = self.opt_in_forge(**override)
                 self.assertFalse(forge.auto_merge_opted_in("feature-a"))
 
     def test_a_head_that_is_not_a_feature_slug_is_not_opted_in_and_asks_nothing(self) -> None:
