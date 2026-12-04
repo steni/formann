@@ -34,7 +34,9 @@ class FakeForgeBinding:
         open_prs: list[PullRequestRef] | None = None,
         diffs: dict[int, str] | None = None,
         issues_by_label: dict[str, list[IssueRef]] | None = None,
+        opted_in: Sequence[str] = (),
     ) -> None:
+        self.opted_in = set(opted_in)
         self.open_prs = list(open_prs or [])
         self.diffs = dict(diffs or {})
         self.issues_by_label = dict(issues_by_label or {})
@@ -72,7 +74,12 @@ class FakeForgeBinding:
             created=True,
         )
 
-    def merge_work(self, ref: str | int, *, tier: str, reasons: Sequence[str] = ()) -> MergeResult:
+    def auto_merge_opted_in(self, head_ref: str) -> bool:
+        return head_ref in self.opted_in
+
+    def merge_work(
+        self, ref: str | int, *, tier: str, reasons: Sequence[str] = (), head_sha: str = ""
+    ) -> MergeResult:
         if tier == TIER2_HUMAN_EYE:
             return MergeResult(ref=str(ref), merged=False, reason="refused Tier 2")
         self.merged.append(str(ref))
@@ -155,13 +162,12 @@ class TestHostOrchestrator(unittest.TestCase):
         self.assertEqual(forge.merged, [])
         self.assertIsNone(out.auto_merged_receipt)
 
-    def test_publish_tier1_phase2_auto_merges_and_records_receipt(self) -> None:
-        forge = FakeForgeBinding()
+    def test_publish_with_the_flag_on_classifies_and_leaves_merging_to_the_tick(self) -> None:
+        forge = FakeForgeBinding(opted_in=["feature/clean"])
         orch = HostOrchestrator(
             OuterHostBindings(forge=forge, repo="example/repo"),
             trust_config=TrustConfig(auto_merge_tier1=True),
         )
-        now = dt.datetime(2026, 12, 1, 10, 0, tzinfo=dt.timezone.utc)
         out = orch.publish_and_classify(
             branch="feature/clean",
             title="Clean refactor",
@@ -169,12 +175,12 @@ class TestHostOrchestrator(unittest.TestCase):
             proof_card="## Proof Card",
             diff="+int a = 1;\n",
             changed_files=[ChangedFile("src/Clean.java", 5, 1)],
-            now_utc=now,
         )
-        self.assertEqual(out.evaluation.tier, TIER1_AUTO_MERGE)
-        self.assertEqual(forge.merged, ["500"])
-        self.assertIsNotNone(out.auto_merged_receipt)
-        self.assertEqual(len(orch.auto_merged_for_date("2026-12-01")), 1)
+        self.assertEqual(out.evaluation.tier, TIER1_BATCH_MERGE)
+        self.assertEqual(len(forge.published), 1)
+        self.assertEqual(forge.merged, [])
+        self.assertIsNone(out.auto_merged_receipt)
+        self.assertEqual(orch.auto_merged_for_date("2026-12-01"), ())
 
     def test_tier2_never_auto_merges_even_when_flag_enabled(self) -> None:
         forge = FakeForgeBinding()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,11 +26,13 @@ class TestTrustLadderPhase2(unittest.TestCase):
                 number=301,
                 title="Refactor helper utility",
                 url="https://github.com/omumuas/omumu/pull/301",
-                head_ref="feat/helper",
+                head_ref="helper",
+                head_sha="abc301",
                 files=(ChangedFile("src/Helper.java", 10, 2),),
                 proof=clean_proof(),
+                ci_checks=({"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},),
             )
-            forge = FakeForgeBinding(open_prs=[pr_clean], diffs={301: "+int a = 1;\n"})
+            forge = FakeForgeBinding(open_prs=[pr_clean], diffs={301: "+int a = 1;\n"}, opted_in=["helper"])
             notifier = BoardNotifierBinding(
                 board_path=board_path,
                 state_path=state_path,
@@ -144,7 +147,12 @@ class TestTrustLadderPhase2(unittest.TestCase):
                 404: '+@Disabled("skip")\n',
                 405: "+ok\n",
             }
-            forge = FakeForgeBinding(open_prs=tier2_prs, diffs=diffs)
+            # Opted in, checked and pinned: nothing but the Tier-2 reason stands between them and a merge.
+            passed = ({"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},)
+            tier2_prs = [replace(pr, head_sha=f"sha-{pr.number}", ci_checks=passed) for pr in tier2_prs]
+            forge = FakeForgeBinding(
+                open_prs=tier2_prs, diffs=diffs, opted_in=[pr.head_ref for pr in tier2_prs]
+            )
             notifier = BoardNotifierBinding(
                 board_path=board_path,
                 state_path=tmp_path / "state.json",

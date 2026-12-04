@@ -56,10 +56,22 @@ def default_cmd_runner(cmd: Sequence[str], timeout: int = 25) -> tuple[int, str,
 
 
 def trust_config_from_env(env: Mapping[str, str] | None = None) -> TrustConfig:
-    """Parse `AUTO_MERGE_TIER1` from env; strictly defaults to False (0 / Phase 1)."""
+    """Parse `AUTO_MERGE_TIER1` from env; strictly defaults to False (0 / Phase 1).
+
+    `AUTO_MERGE_PROTECTED_PATHS` is the consumer's comma-separated list of regular
+    expressions for paths that are never auto-mergeable.
+    """
     source = os.environ if env is None else env
     raw = str(source.get("AUTO_MERGE_TIER1", "0")).strip().lower()
-    return TrustConfig(auto_merge_tier1=raw in {"1", "true", "yes", "on"})
+    protected = tuple(
+        pattern.strip()
+        for pattern in str(source.get("AUTO_MERGE_PROTECTED_PATHS", "")).split(",")
+        if pattern.strip()
+    )
+    return TrustConfig(
+        auto_merge_tier1=raw in {"1", "true", "yes", "on"},
+        protected_paths=protected,
+    )
 
 
 def compose_pr_body(
@@ -98,6 +110,9 @@ def extract_embedded_proof(body: str) -> dict[str, Any] | None:
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
         return None
+
+
+_FEATURE_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 class GitHubForgeBinding:
@@ -208,8 +223,13 @@ class GitHubForgeBinding:
         *,
         tier: str,
         reasons: Sequence[str] = (),
+        head_sha: str = "",
     ) -> MergeResult:
-        """Squash-merge an approved Tier-1 PR; strictly refuse TIER2_HUMAN_EYE or non-Tier-1 PRs."""
+        """Squash-merge an approved Tier-1 PR at `head_sha`; refuse TIER2_HUMAN_EYE, non-Tier-1 PRs and a missing sha.
+
+        The merge is pinned to the sha that was classified, so a push after
+        classification is refused by the forge and never merged unseen.
+        """
         ref_str = str(ref)
         if tier == TIER2_HUMAN_EYE or tier not in (TIER1_BATCH_MERGE, TIER1_AUTO_MERGE):
             detail = "; ".join(reasons) if reasons else f"tier={tier}"
@@ -219,8 +239,15 @@ class GitHubForgeBinding:
                 reason=f"Refused to merge non-Tier-1 PR ({detail})",
             )
 
+        if not head_sha:
+            return MergeResult(
+                ref=ref_str,
+                merged=False,
+                reason="Refused to merge without the classified head sha",
+            )
+
         rc, _, err = self._run(
-            ["gh", "pr", "merge", ref_str, "--repo", self.repo, "--squash"],
+            ["gh", "pr", "merge", ref_str, "--repo", self.repo, "--squash", "--match-head-commit", head_sha],
             25,
         )
         if rc != 0:
@@ -238,7 +265,7 @@ class GitHubForgeBinding:
                 "--state",
                 "open",
                 "--json",
-                "number,title,url,headRefName,isDraft,body,files,statusCheckRollup,comments",
+                "number,title,url,headRefName,headRefOid,isDraft,body,files,statusCheckRollup,comments",
                 "--limit",
                 "30",
             ],
@@ -264,6 +291,7 @@ class GitHubForgeBinding:
                     title=str(pr.get("title") or ""),
                     url=str(pr.get("url") or ""),
                     head_ref=str(pr.get("headRefName") or ""),
+                    head_sha=str(pr.get("headRefOid") or ""),
                     is_draft=bool(pr.get("isDraft", False)),
                     files=files,
                     proof=extract_embedded_proof(str(pr.get("body") or "")),
@@ -273,12 +301,30 @@ class GitHubForgeBinding:
             )
         return result
 
-    def get_pr_diff(self, pr_number: int) -> str:
+    def get_pr_diff(self, pr_number: int) -> str | None:
+        """The pull request's diff, or None when it could not be read."""
         rc, out, _ = self._run(
             ["gh", "pr", "diff", str(pr_number), "--repo", self.repo],
             25,
         )
-        return out if rc == 0 else ""
+        return out if rc == 0 else None
+
+    def auto_merge_opted_in(self, head_ref: str) -> bool:
+        """Whether the feature whose branch is `head_ref` holds an Auto-merge opt-in (ADR-0015).
+
+        The opt-in is the exact ref `refs/formann/auto-merge/<feature>` on the
+        remote. A head that is not a feature slug, a missing ref and an
+        unreadable remote all answer False.
+        """
+        if not _FEATURE_SLUG_RE.fullmatch(head_ref or ""):
+            return False
+        ref = f"refs/formann/auto-merge/{head_ref}"
+        rc, out, _ = self._run(["git", "ls-remote", self.remote, ref], 20)
+        if rc != 0:
+            return False
+        return any(
+            line.split("\t", 1)[1:] == [ref] for line in (out or "").splitlines()
+        )
 
     def list_issues(self, label: str) -> list[IssueRef]:
         rc, out, err = self._run(

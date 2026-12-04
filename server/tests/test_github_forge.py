@@ -104,12 +104,12 @@ class TestGitHubForgeBinding(unittest.TestCase):
         self.assertIn("Refused", refused.reason)
         self.assertEqual(runner.commands, [])
 
-        # Tier 1 squash-merges via gh pr merge --squash
-        ok = forge.merge_work(42, tier=TIER1_BATCH_MERGE)
+        # Tier 1 squash-merges via gh pr merge --squash, pinned to the classified sha
+        ok = forge.merge_work(42, tier=TIER1_BATCH_MERGE, head_sha="abc123")
         self.assertTrue(ok.merged)
         self.assertEqual(
             runner.commands[0],
-            ["gh", "pr", "merge", "42", "--repo", "steni/formann", "--squash"],
+            ["gh", "pr", "merge", "42", "--repo", "steni/formann", "--squash", "--match-head-commit", "abc123"],
         )
 
     def test_list_open_prs_parses_recorded_json_fixture_and_embedded_proof(self) -> None:

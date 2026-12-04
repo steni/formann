@@ -46,12 +46,14 @@ class TestRadarPolicyEngine(unittest.TestCase):
         self.assertTrue(res.is_tier1)
         self.assertFalse(res.may_auto_merge)
 
-    def test_clean_proven_pr_is_tier1_auto_merge_when_enabled(self) -> None:
+    def test_clean_proven_pr_is_tier1_auto_merge_when_enabled_opted_in_and_checked(self) -> None:
         res = evaluateTier(
             diff="+int x = 1;\n",
             changed_files=[ChangedFile("webapp/src/main/java/FooService.java", 10, 2)],
             proof=make_proof(),
             trust_config=TrustConfig(auto_merge_tier1=True),
+            opted_in=True,
+            checks_passed=True,
         )
         self.assertEqual(res.tier, TIER1_AUTO_MERGE)
         self.assertTrue(res.may_auto_merge)

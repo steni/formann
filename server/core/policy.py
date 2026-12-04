@@ -15,6 +15,10 @@ Enforces:
   4. Deterministic anti-gaming diff checks (newly skipped tests, linter
      suppressions, large net test deletions)
   5. Trust Ladder flag (`AUTO_MERGE_TIER1`, default False / 0)
+  6. Auto-merge conditions (ADR-0015): the flag never suffices. The feature must
+     be opted in and the consumer's checks must have passed, or the pull request
+     stays TIER1_BATCH_MERGE and names what withheld it. Paths that judge a
+     Dispatch or run on the host, and paths the consumer protects, are Tier 2.
 """
 
 from __future__ import annotations
@@ -57,6 +61,10 @@ TIER2_PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "judges/host-code",
+        re.compile(r"^(\.claude/|runner/|docs/formann/)"),
+    ),
+    (
         "public-copy/legal",
         re.compile(
             r"(salespage|sales-page|landing|legal|privacy|terms)",
@@ -88,9 +96,14 @@ TEST_FILE_PATTERN = re.compile(
 
 @dataclass(frozen=True)
 class TrustConfig:
-    """Trust Ladder configuration. `auto_merge_tier1` defaults strictly to False (Phase 1)."""
+    """Trust Ladder configuration. `auto_merge_tier1` defaults strictly to False (Phase 1).
+
+    `protected_paths` are the consumer's own never-auto-mergeable paths, as regular
+    expressions searched in each changed path.
+    """
 
     auto_merge_tier1: bool = False
+    protected_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,6 +112,7 @@ class TierEvaluation:
     reasons: tuple[str, ...] = ()
     anti_gaming_flags: tuple[str, ...] = ()
     tier2_paths: tuple[str, ...] = ()
+    auto_merge_withheld: tuple[str, ...] = ()
 
     @property
     def is_tier1(self) -> bool:
@@ -131,16 +145,44 @@ def _normalize_files(
 
 def detect_tier2_paths(
     changed_files: Sequence[ChangedFile | dict[str, Any] | str],
+    protected_paths: Sequence[str] = (),
 ) -> list[str]:
     """Return human-readable Tier-2 path-lock reasons for any high-risk file touched."""
+    rules = TIER2_PATH_RULES + tuple(
+        ("consumer-protected", re.compile(pattern)) for pattern in protected_paths
+    )
     reasons: list[str] = []
     seen: set[str] = set()
     for f in _normalize_files(changed_files):
-        for label, pat in TIER2_PATH_RULES:
+        for label, pat in rules:
             if label not in seen and pat.search(f.path):
                 seen.add(label)
                 reasons.append(f"{label} ({f.path})")
     return reasons
+
+
+_PASSED_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+
+
+def ci_checks_passed(checks: Sequence[dict[str, Any]]) -> bool:
+    """True only when there is at least one check and every one completed without failing.
+
+    No checks at all is not a pass: ADR-0015 lets a branch merge unattended only
+    on checks that ran.
+    """
+    if not checks:
+        return False
+    for check in checks:
+        if "conclusion" in check or "status" in check:
+            passed = (
+                str(check.get("status") or "").upper() == "COMPLETED"
+                and str(check.get("conclusion") or "").upper() in _PASSED_CONCLUSIONS
+            )
+        else:
+            passed = str(check.get("state") or "").upper() == "SUCCESS"
+        if not passed:
+            return False
+    return True
 
 
 def scan_diff_anti_gaming(
@@ -178,8 +220,10 @@ def _check_proof_gate(proof: dict[str, Any] | None) -> list[str]:
     if proof.get("conventions_ok") is not True:
         reasons.append("conventions failed")
 
-    tests = proof.get("tests") or {}
-    if isinstance(tests, dict):
+    tests = proof.get("tests")
+    if not isinstance(tests, dict):
+        reasons.append("tests not reported")
+    else:
         passed = tests.get("passed", 0)
         total = tests.get("total", 0)
         if not isinstance(passed, int) or not isinstance(total, int) or passed < total:
@@ -210,8 +254,16 @@ def evaluate_tier(
     trust_config: TrustConfig | None = None,
     *,
     is_draft: bool = False,
+    opted_in: bool = False,
+    checks_passed: bool = False,
+    diff_available: bool = True,
 ) -> TierEvaluation:
-    """Pure deterministic RADAR classifier returning tier outcome + exact reason pills."""
+    """Pure deterministic RADAR classifier returning tier outcome + exact reason pills.
+
+    `opted_in` is the feature's Auto-merge opt-in, `checks_passed` the consumer's
+    checks on the classified sha; both default to the answer that merges nothing.
+    `diff_available=False` says the diff could not be read, which is never a clean diff.
+    """
     if is_draft:
         return TierEvaluation(tier=TIER_DRAFT)
 
@@ -220,7 +272,10 @@ def evaluate_tier(
 
     reasons.extend(_check_proof_gate(proof))
 
-    tier2_paths = detect_tier2_paths(changed_files)
+    if not diff_available:
+        reasons.append("diff unavailable")
+
+    tier2_paths = detect_tier2_paths(changed_files, cfg.protected_paths)
     reasons.extend(tier2_paths)
 
     anti_gaming_flags = scan_diff_anti_gaming(diff, changed_files)
@@ -235,10 +290,18 @@ def evaluate_tier(
             tier2_paths=tuple(tier2_paths),
         )
 
-    if cfg.auto_merge_tier1:
-        return TierEvaluation(tier=TIER1_AUTO_MERGE)
+    if not cfg.auto_merge_tier1:
+        return TierEvaluation(tier=TIER1_BATCH_MERGE)
 
-    return TierEvaluation(tier=TIER1_BATCH_MERGE)
+    withheld: list[str] = []
+    if not opted_in:
+        withheld.append("not opted into auto-merge")
+    if not checks_passed:
+        withheld.append("checks have not passed")
+    if withheld:
+        return TierEvaluation(tier=TIER1_BATCH_MERGE, auto_merge_withheld=tuple(withheld))
+
+    return TierEvaluation(tier=TIER1_AUTO_MERGE)
 
 
 # Alias matching the brief's camelCase interface name

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from server.core.policy import (
+    ci_checks_passed,
     TIER1_AUTO_MERGE,
     TIER1_BATCH_MERGE,
     TIER2_HUMAN_EYE,
@@ -135,8 +136,11 @@ class HostOrchestrator:
         is_draft: bool = False,
         now_utc: dt.datetime | None = None,
     ) -> PublishOutcome:
-        """Publish a verified branch via `publish_proof`, evaluate RADAR tier, and auto-merge iff TIER1_AUTO_MERGE."""
-        now = now_utc or dt.datetime.now(dt.timezone.utc)
+        """Publish a verified branch via `publish_proof` and evaluate its RADAR tier.
+
+        Publishing never merges: the consumer's checks have not run on a branch
+        that was only just pushed. `run_tick` merges, once every condition holds.
+        """
         evaluation = evaluate_tier(
             diff=diff,
             changed_files=changed_files,
@@ -153,32 +157,20 @@ class HostOrchestrator:
             draft=is_draft,
         )
 
-        merge_result: MergeResult | None = None
-        receipt: AutoMergedReceipt | None = None
-
-        # Hard safety invariant: ONLY TIER1_AUTO_MERGE ever auto-merges; TIER2_HUMAN_EYE never does.
-        if evaluation.tier == TIER1_AUTO_MERGE and self.trust_config.auto_merge_tier1:
-            merge_result = self.bindings.forge.merge_work(
-                pr.number,
-                tier=evaluation.tier,
-                reasons=evaluation.reasons,
-            )
-            if merge_result.merged:
-                receipt = AutoMergedReceipt(
-                    number=pr.number,
-                    title=title,
-                    url=pr.url,
-                    merged_at=now.isoformat(),
-                )
-                day = now.date().isoformat()
-                self._auto_merged_by_date.setdefault(day, []).append(receipt)
-
         return PublishOutcome(
             pr=pr,
             evaluation=evaluation,
-            merge_result=merge_result,
-            auto_merged_receipt=receipt,
         )
+
+    def _opted_in(self, head_ref: str) -> bool:
+        """The feature's Auto-merge opt-in, False whenever the forge cannot say."""
+        read = getattr(self.bindings.forge, "auto_merge_opted_in", None)
+        if not callable(read):
+            return False
+        try:
+            return read(head_ref) is True
+        except Exception:
+            return False
 
     def run_tick(
         self,
@@ -201,20 +193,24 @@ class HostOrchestrator:
         for pr in open_prs:
             diff_text = "" if pr.is_draft else self.bindings.forge.get_pr_diff(pr.number)
             ev = evaluate_tier(
-                diff=diff_text,
+                diff=diff_text or "",
                 changed_files=pr.files,
                 proof=pr.proof,
                 trust_config=self.trust_config,
                 is_draft=pr.is_draft,
+                opted_in=self.trust_config.auto_merge_tier1 and self._opted_in(pr.head_ref),
+                checks_passed=ci_checks_passed(pr.ci_checks),
+                diff_available=diff_text is not None,
             )
             if ev.tier == TIER_DRAFT:
                 draft_count += 1
                 continue
-            if ev.tier == TIER1_AUTO_MERGE and self.trust_config.auto_merge_tier1:
+            if ev.tier == TIER1_AUTO_MERGE:
                 mr = self.bindings.forge.merge_work(
                     pr.number,
                     tier=ev.tier,
                     reasons=ev.reasons,
+                    head_sha=pr.head_sha,
                 )
                 if mr.merged:
                     receipt = AutoMergedReceipt(
@@ -244,6 +240,7 @@ class HostOrchestrator:
                         title=pr.title,
                         url=pr.url,
                         tier=ev.tier,
+                        reasons=ev.auto_merge_withheld,
                     )
                 )
             else:

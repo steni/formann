@@ -21,7 +21,7 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   into `DRAFT`, `TIER1_BATCH_MERGE`, `TIER1_AUTO_MERGE`, or `TIER2_HUMAN_EYE`
   with exact reason pills.
 - **`server/core/orchestrator.py`** — `HostOrchestrator` finish-line state
-  machine driving PR publishing, RADAR tiering, optional Tier-1 auto-merge,
+  machine driving PR publishing, RADAR tiering, auto-merge of opted-in features,
   unknown-stop diagnosis, and Board surfacing strictly via `OuterHostBindings`.
 - **`server/bindings/github_forge.py`** — `GitHubForgeBinding` realizing
   `publish_proof`, `merge_work` (refusing `TIER2_HUMAN_EYE`), PR/issue
@@ -68,10 +68,14 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
    `ForgeBinding.publish_proof` and classifies it via `evaluate_tier`.
 3. `HostOrchestrator.run_tick` collects open PRs, diffs, and `needs-triage` /
    `Returned to Human` issues through `ForgeBinding`, runs optional bounded
-   diagnosis via `DiagnosticProvider` only on unknown stops, auto-merges
-   `TIER1_AUTO_MERGE` PRs via `ForgeBinding.merge_work` when
-   `AUTO_MERGE_TIER1=1`, and projects state via
-   `BoardNotifierBinding.surface_for_human`.
+   diagnosis via `DiagnosticProvider` only on unknown stops, and projects state
+   via `BoardNotifierBinding.surface_for_human`. It is the only place a pull
+   request is merged, and only when every condition below holds:
+   `AUTO_MERGE_TIER1=1`, the feature's Auto-merge opt-in
+   (`refs/formann/auto-merge/<feature>`, ADR-0015) is on the remote, the
+   consumer's checks passed, the proof is complete, the diff could be read and
+   no protected path is touched. The merge is pinned to the classified sha.
+   A Tier-1 pull request that is not merged says what withheld it.
 
 ## Structural claims
 
@@ -85,4 +89,13 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
 - **`AUTO_MERGE_TIER1` defaults to disabled (`False`):** Checked by
   `server/tests/test_policy.py::TestRadarPolicyEngine::test_trust_config_defaults_to_auto_merge_disabled`.
 - **`TIER2_HUMAN_EYE` never auto-merges under any configuration:** Checked by
-  `server/tests/test_orchestrator.py::TestHostOrchestrator::test_tier2_never_auto_merges_even_when_flag_enabled`.
+  `server/tests/test_trust_ladder_phase2.py::TestTrustLadderPhase2::test_tier2_prs_never_auto_merge_under_any_configuration`.
+- **The flag alone merges nothing; a feature without an Auto-merge opt-in is never merged:** Checked by
+  `server/tests/test_auto_merge_conditions.py::TestTickMergesOnlyOptedInFeatures`.
+- **An unreadable opt-in, diff or check result merges nothing:** Checked by
+  `server/tests/test_auto_merge_conditions.py` (`test_a_failing_opt_in_read_merges_nothing`,
+  `test_an_opted_in_pull_request_whose_diff_cannot_be_read_is_human_eye`, `TestCiChecksPassed`).
+- **A merge is pinned to the classified sha:** Checked by
+  `server/tests/test_auto_merge_conditions.py::TestGitHubForgeOptInAndPinnedMerge::test_merge_is_pinned_to_the_classified_sha`.
+- **Publishing never merges:** Checked by
+  `server/tests/test_auto_merge_conditions.py::TestTickMergesOnlyOptedInFeatures::test_publishing_never_merges`.
