@@ -47,9 +47,12 @@
 #   - a step Blocked → a `Blocked` comment on the feature's parent naming the
 #                      step and the dependency; no mark, so the next pass runs
 #                      the phase again. The third consecutive Blocked pass
-#                      is treated as failed: Note, then failed mark.
-#   - interrupted, or the Claim lost → nothing recorded; the next pass runs
-#                      the phase again.
+#                      is treated as failed: Note, then failed mark. So is a
+#                      Blocked pass on a feature with no single open parent,
+#                      which could never be counted.
+#   - interrupted, or the Claim lost (before a step, while one ran, or by the
+#                      time the phase would be recorded) → nothing recorded;
+#                      the next pass runs the phase again.
 # Every tracker comment the phase posts comes before its mark: under a
 # binding whose comments are commits on the feature branch (local-markdown),
 # a comment moves the tip, and a mark set before it would no longer be at
@@ -287,6 +290,16 @@ run_post_drain_phase() {
       break
     fi
 
+    # The refresher's heartbeat found the Claim taken over while the step ran:
+    # the phase is the other machine's now, and so is recording how it ends.
+    if [ -n "${RUNNER_CLAIM_LOST:-}" ]; then
+      echo "[$(now_clock)] runner: '$feature' was $RUNNER_CLAIM_LOST while post-drain step $label ran; recording nothing"
+      format_progress_outcome "$(now_clock)" "$feature" "post-drain:$label" "not recorded ($RUNNER_CLAIM_LOST)" "$duration"
+      record_post_drain "$feature" "$label" "not recorded ($RUNNER_CLAIM_LOST)" "$duration" "$rel_log"
+      ended="claim-lost"
+      break
+    fi
+
     outcome="$(classify_post_drain_step "$rc" "$POST_DRAIN_STEP_DEP")"
     case "$outcome" in
       ok)
@@ -309,6 +322,19 @@ run_post_drain_phase() {
         ;;
     esac
   done <<< "$RESOLVED_POST_DRAIN"
+
+  # One more heartbeat before anything is recorded: a mark or a comment from
+  # a machine that no longer holds the Claim would speak for a phase that is
+  # another machine's.
+  case "$ended" in
+    ok|failed|blocked)
+      heartbeat_claim
+      if [ -n "${RUNNER_CLAIM_LOST:-}" ]; then
+        echo "[$(now_clock)] runner: '$feature' was $RUNNER_CLAIM_LOST before the post-drain phase could be recorded"
+        ended="claim-lost"
+      fi
+      ;;
+  esac
 
   post_drain_conclude "$feature" "$ended" "$ended_step" "$ended_outcome" "$ended_log" "$ended_dep"
   return 0
@@ -340,6 +366,11 @@ post_drain_conclude() {
           echo "[$(now_clock)] runner: could not count the Blocked passes on $feature's parent (see above); the next pass runs the phase again"
           passes=""
         fi
+      elif [ "$FEATURE_COMMENT_RC" -eq 1 ]; then
+        # No single open parent to count on: the pass can never be counted,
+        # so the three-pass limit would never be reached.
+        echo "[$(now_clock)] runner: $feature has no single open parent to record the Blocked pass on (see above); treating the phase as failed"
+        post_drain_fail "$feature" "$step" "$outcome, and the Blocked pass could not be recorded on the feature's parent" "$log"
       else
         echo "[$(now_clock)] runner: could not post the Blocked comment on $feature (see above); the next pass runs the phase again"
       fi

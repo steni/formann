@@ -5079,24 +5079,31 @@ heartbeat_claim() {
 # with `<kind>`" verb). Sets FEATURE_COMMENT_REF to what the script printed
 # (the parent's ref: `#N` under github-issues, the PRD's path under
 # local-markdown) — the ref the binding's `blocked-passes` takes for it.
-# Returns 1 (logged) when the script is missing or fails.
+# Returns 1 (logged) when the script is missing or fails, with the script's
+# own exit code in FEATURE_COMMENT_RC (0 when the script is missing): 1 says
+# the feature has no single open parent, which no later pass will change by
+# itself; 3 says the tracker could not be reached.
 #
 # A binding that keeps its tracker in git (local-markdown) commits the
 # comment into the runner-checkout; that commit is propagated at once, so
 # the per-dispatch re-sync doesn't wipe it.
 FEATURE_COMMENT_REF=""
+FEATURE_COMMENT_RC=0
 post_feature_comment() {
   local feature="$1" kind="$2" body="$3"
   local script="$HOST_REPO/docs/formann/issue-tracker/comment-on-feature"
   FEATURE_COMMENT_REF=""
+  FEATURE_COMMENT_RC=0
   if [ ! -x "$script" ]; then
     echo "[$(now_clock)] runner: no comment-on-feature script on the role surface; $kind not posted on $feature"
     return 1
   fi
-  local head_before head_after out
+  local head_before head_after out rc=0
   head_before="$(git -C "$HOST_CHECKOUT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-  if ! out="$( cd "$HOST_REPO" && printf '%s\n' "$body" \
-      | TRACKER_CHECKOUT_DIR="$HOST_CHECKOUT" "$script" "$feature" "$kind" )"; then
+  out="$( cd "$HOST_REPO" && printf '%s\n' "$body" \
+      | TRACKER_CHECKOUT_DIR="$HOST_CHECKOUT" "$script" "$feature" "$kind" )" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    FEATURE_COMMENT_RC="$rc"
     return 1
   fi
   FEATURE_COMMENT_REF="$(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print l }')"

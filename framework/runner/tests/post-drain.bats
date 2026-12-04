@@ -784,6 +784,107 @@ drain_outcome() {
   [ "$(ok_mark alpha)" = "$(alpha_tip)" ]
 }
 
+# Replace run_post_drain_step with one that, after the named step, reports
+# the Claim as taken over by another machine — what the claim refresher does
+# when its heartbeat finds the ref moved while the step ran.
+lose_claim_during() {
+  LOSE_CLAIM_DURING="$1"
+  eval "_real_run_post_drain_step() $(declare -f run_post_drain_step | sed 1d)"
+  run_post_drain_step() {
+    local rc=0
+    _real_run_post_drain_step "$@" || rc=$?
+    [ "$2" = "$LOSE_CLAIM_DURING" ] && RUNNER_CLAIM_LOST="taken-over-by m2"
+    return "$rc"
+  }
+}
+
+@test "post-drain: the Claim lost while the last step ran — no ok mark, no comment; the machine that took over runs the phase" {
+  consumer_step "review-branch.sh" "echo review >>'$STEPS_FILE'"
+  post_drain_manifest "review-branch.sh"
+  lose_claim_during "review-branch.sh"
+
+  finished_pass
+
+  [ "$(cat "$STEPS_FILE")" = "review" ]
+  [ -z "$(ok_mark alpha)" ]
+  [ -z "$(failed_mark alpha)" ]
+  [ ! -s "$COMMENTS_FILE" ]
+}
+
+@test "post-drain: the Claim lost while a failing step ran — no failed mark and no Note" {
+  consumer_step "review-branch.sh" "exit 4"
+  post_drain_manifest "review-branch.sh"
+  lose_claim_during "review-branch.sh"
+
+  finished_pass
+
+  [ -z "$(failed_mark alpha)" ]
+  [ "$(comments_of Note)" = "0" ]
+}
+
+@test "post-drain: the Claim lost while a step ended Blocked — no Blocked comment" {
+  consumer_step "review-branch.sh" "echo 'BLOCKED: preview service'"
+  post_drain_manifest "review-branch.sh"
+  lose_claim_during "review-branch.sh"
+
+  finished_pass
+
+  [ "$(comments_of Blocked)" = "0" ]
+  [ -z "$(failed_mark alpha)" ]
+}
+
+@test "post-drain: the Claim lost while a step ran stops the phase before its next step" {
+  consumer_step "first.sh" "echo first >>'$STEPS_FILE'"
+  consumer_step "second.sh" "echo second >>'$STEPS_FILE'"
+  post_drain_manifest "first.sh" "second.sh"
+  lose_claim_during "first.sh"
+
+  finished_pass
+
+  [ "$(cat "$STEPS_FILE")" = "first" ]
+  [ -z "$(ok_mark alpha)" ]
+}
+
+# Make the binding's comment-on-feature refuse a kind with an exit code:
+# 1 is the parent missing or a slug collision, 3 the tracker out of reach.
+refuse_comments() {
+  local kind="$1" code="$2" script="$HOST_REPO/docs/formann/issue-tracker/comment-on-feature"
+  mv "$script" "$script.real"
+  cat >"$script" <<SCRIPT
+#!/usr/bin/env bash
+[ "\$2" = "$kind" ] && exit $code
+exec '$script.real' "\$@"
+SCRIPT
+  chmod +x "$script"
+}
+
+@test "post-drain: a Blocked pass that can never be counted (the parent is gone) ends in the failed mark, not a retry on every pass" {
+  consumer_step "review-branch.sh" "echo try >>'$STEPS_FILE'; echo 'BLOCKED: preview service'"
+  post_drain_manifest "review-branch.sh"
+  refuse_comments Blocked 1
+
+  finished_pass
+
+  [ "$(failed_mark alpha)" = "$(alpha_tip)" ]
+
+  finished_pass
+  [ "$(wc -l <"$STEPS_FILE" | tr -d ' ')" = "1" ]
+}
+
+@test "post-drain: a Blocked pass whose comment the tracker could not take for now is run again, with no mark" {
+  consumer_step "review-branch.sh" "echo try >>'$STEPS_FILE'; echo 'BLOCKED: preview service'"
+  post_drain_manifest "review-branch.sh"
+  refuse_comments Blocked 3
+
+  finished_pass
+
+  [ -z "$(failed_mark alpha)" ]
+  [ -z "$(ok_mark alpha)" ]
+
+  finished_pass
+  [ "$(wc -l <"$STEPS_FILE" | tr -d ' ')" = "2" ]
+}
+
 @test "post-drain (#10): a prompt step runs claude -p on the host with the prompt and the feature; a closing BLOCKED line is Blocked" {
   local fake="$BATS_TEST_TMPDIR/claude"
   cat >"$fake" <<SCRIPT
