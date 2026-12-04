@@ -173,6 +173,64 @@ _Avoid_: "setup script" (the prompt may delegate to scripts, but the installer i
 A persistent, per-item interactive conversation attached to a card on the **Board** (`issue:<N>`, `pr:<N>`, `runner:<host>`, or `general`), hosted on the **Outer Host** and shared across devices/maintainers with a per-thread busy lock. A **Board Thread** may read the codebase, diffs, and logs, run Formann **Skills** (`/triage`, `/grill-with-docs`, `/to-prd`, `/to-issues`), update tracker state, and execute explicit maintainer-requested PR actions, but never edits, commits, or pushes code directly.
 _Avoid_: "chat tab", "web terminal", "coding session"
 
+### Proof
+
+**Promised proof**:
+What an acceptance criterion in the agent brief commits to before any code is written: a **Proof kind** and an **Example**. Written at triage, by the step that has just read the code, and approved by the maintainer before the issue becomes `ready-for-agent`. It is binding: the implementer may prove more, never something else.
+_Avoid_: "test plan", "verification steps"
+
+**Proof kind**:
+How a criterion is to be shown, one of four: a test (an assertion states it), a command (its quoted output shows it), a shot (it is visible in evidence), or human (the maintainer looks). Named per criterion in the **Promised proof**.
+_Avoid_: "lane", "`[human]` marker" (human is one kind among the four, not an exception)
+
+**Example**:
+The concrete instance a criterion must be shown with, in the form its **Proof kind** takes: given, when, then with real values for a test; the command and the output it must give; the page, its state and what must be visible for a shot; what the maintainer does and looks for when human. It names behaviour and domain things the triage found in the code, never a file or a class. In the fast lane the **Example**s are written once on the feature parent, and each issue binds to them with its own subject substituted.
+_Avoid_: "scenario", "test case" (a test case is one way to deliver it)
+
+**Amended example**:
+An **Example** whose givens the implementer had to change because they cannot exist as written (the setup is impossible, a page moved, a value is named differently). The **Delivered proof** quotes the original beside it, the issue can still reach `done`, and the maintainer accepts or rejects it at the pull request. A change to the outcome, the "then", is not an amendment: the criterion is not shown and the issue stays `in-review`.
+_Avoid_: "deviation", "adapted example"
+
+**Delivered proof**:
+What the implementer points to for one criterion: its row in the Evidence block of the Implementation comment, and the test, command output or evidence that row names. The tick on the row is the implementer's assertion, not a verdict.
+_Avoid_: "claim" (a **Claim** is a **Runner**'s hold on a feature), "the evidence" (evidence is one **Proof kind**'s material)
+
+**Claims reviewer**:
+The **Agent** (`review-claims`) that gives the verdict on each criterion (shown, weakly shown, not shown) by judging the **Delivered proof** against the **Promised proof**, never against the production code or the implementer's narrative. It also rules whether an **Amended example** changed only the givens. A criterion from a brief without a **Promised proof** is judged against the criterion's text alone.
+_Avoid_: "proof reviewer", "evidence reviewer" (the name is kept as a proper noun although **Claim** means something else)
+
+**Decision**:
+A choice the implementer made that the agent brief did not determine and that someone outside the changed code can observe: behaviour a user sees (copy and defaults included), a name others depend on, a data shape, a new dependency, how an ambiguous criterion was read, an **Amended example**. Local names, formatting and private structure are not **Decision**s.
+_Avoid_: "assumption", "deviation"
+
+**Decision ledger**:
+The list of a branch's **Decision**s, each with the fork, the choice and what it rests on. The implementer writes its issue's part in the Implementation comment; the code reviewer adds any **Decision** the diff makes that is not listed and strikes any citation that does not support its **Decision**. Each entry ends in one of three classes: cited, follows **Precedent**, or uncited. The uncited ones are what the **Proof Card** shows the maintainer; the rest sit in the **Audit Trail**.
+_Avoid_: "recap", "Decisions made" (the section an implementer writes; the ledger is the audited whole)
+
+**Citation**:
+The written source a **Decision** rests on: an ADR, a **Glossary** entry, a rule in the consumer's instructions, a deterministic check, or the feature's own PRD or agent brief, all things the maintainer wrote or accepted. It counts only once the code reviewer has let it stand. General good practice is not a **Citation**.
+_Avoid_: "justification", "rationale"
+
+**Precedent**:
+Existing code a **Decision** follows, named specifically: which page, which module, which behaviour. A class of its own, weaker than a **Citation**, because the code it points at may itself be a choice nobody examined. The **Proof Card** names each **Precedent** a branch leaned on and how often, so a bad one is seen where it spreads.
+_Avoid_: "prior art", "convention" (a convention is written down and is a **Citation**)
+
+**Ruling**:
+The maintainer's verdict on one item awaiting it (an uncited **Decision**, an **Amended example**, or a **Precedent**): accept (fine this once), sharpen (write it down: a good **Decision** becomes a principle, a bad **Precedent** a check or a rule), or reject (rework). Given and read through canonical verbs of the tracker **Binding**, so it lives in the tracker under every binding. Such an item never keeps an issue from `done`. A branch carrying one is merged by a person, ruled on or not: a **Ruling** records what the maintainer decided and never makes a branch mergeable unattended, because a **Dispatch** can write to the tracker too.
+_Avoid_: "approval", "sign-off"
+
+**Proof document**:
+The machine-readable record of what a branch has shown, embedded in its pull request and read by the Board to tier it. Assembled from the tracker's own records of the feature's issues (verdicts per criterion, review verdicts, human criteria remaining) when the pull request is written, never typed in as constants. A branch without issues says so: no criteria, branch review verdict only.
+_Avoid_: "PROOF.json" (its file form), bare "proof" (say which: **Promised proof**, **Delivered proof**, or **Proof document**)
+
+**Proof Card**:
+The part of a pull request the maintainer reads first, short enough for half a minute: what was shown, what was not, and what needs their eye. Rendered from the **Proof document**.
+_Avoid_: "summary", "recap"
+
+**Audit Trail**:
+Everything behind the **Proof Card**, collapsed by default: the full per-criterion citations and review records the card was drawn from.
+_Avoid_: "log", "details"
+
 ## Relationships
 
 - **Formann** ships **Framework content**.
@@ -194,3 +252,5 @@ _Avoid_: "chat tab", "web terminal", "coding session"
 - "docs/agents/" — the pre-Formann name of the **Role surface**. Resolved: renamed to `docs/formann/`.
 - "drained" — used for both "the queue has nothing eligible" and "the feature is finished". Resolved: a feature has drained when nothing is eligible and nothing **Blocked**, which says nothing about whether its issues are done; only a feature whose every issue is `done` or `wontfix` gets a **Post-drain phase**.
 - "observer" — overloaded between (a) the operator glancing at the live terminal (the **Liveness line**'s audience) and (b) the renderer process, a read-only observer of the artifacts a **Dispatch** writes. Resolved: unqualified "observer" means (a), the operator; (b) is always named "the renderer".
+- "claim" — overloaded between (a) a **Runner**'s hold on a feature and (b) the implementer's tick on a criterion, which the `review-claims` agent is named after. Resolved: **Claim** is (a) only; (b) is the **Delivered proof**, and **Claims reviewer** stays as a proper noun.
+- "proof" — overloaded between what a criterion commits to, what the implementer points to, and the record a pull request carries. Resolved: **Promised proof**, **Delivered proof**, **Proof document**; bare "proof" is avoided.
