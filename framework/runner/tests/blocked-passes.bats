@@ -127,3 +127,37 @@ SHIM
   TRACKER_ROOT="$repo/.features" run "$LM_BLOCKED_PASSES" ".features/g/PRD.md"
   assert_failure 1
 }
+
+# A github-only timeline: comments with an author association each, served
+# as issue 50. Args: pairs of <association> <Kind>.
+github_timeline() {
+  export GH_FIXTURE_DIR="$BATS_TEST_TMPDIR/github"
+  mkdir -p "$GH_FIXTURE_DIR"
+  local entries="" assoc kind
+  while [ "$#" -gt 0 ]; do
+    assoc="$1"; kind="$2"; shift 2
+    entries="$entries${entries:+,}{\"authorAssociation\":\"$assoc\",\"body\":\"### $kind — 2026-12-04\\n\\ntext\"}"
+  done
+  printf '{"comments":[%s]}' "$entries" >"$GH_FIXTURE_DIR/50.json"
+}
+
+@test "blocked-passes (github-issues) — a reset comment from someone outside the repository does not restart the count" {
+  github_timeline OWNER Blocked COLLABORATOR Blocked NONE Post-drain CONTRIBUTOR Implementation MEMBER Blocked
+  run --separate-stderr "$GH_BLOCKED_PASSES" "#50"
+  assert_success
+  assert_output "3"
+}
+
+@test "blocked-passes (github-issues) — Blocked comments from someone outside the repository are not passes" {
+  github_timeline NONE Blocked FIRST_TIME_CONTRIBUTOR Blocked OWNER Blocked
+  run --separate-stderr "$GH_BLOCKED_PASSES" "#50"
+  assert_success
+  assert_output "1"
+}
+
+@test "blocked-passes (github-issues) — the repository's own reset still restarts the count" {
+  github_timeline OWNER Blocked OWNER Blocked COLLABORATOR Post-drain OWNER Blocked
+  run --separate-stderr "$GH_BLOCKED_PASSES" "#50"
+  assert_success
+  assert_output "1"
+}

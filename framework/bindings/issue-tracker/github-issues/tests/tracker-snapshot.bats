@@ -853,3 +853,23 @@ JSON
   assert_success
   [ "$(printf '%s\n' "$output" | jq -c '[.issues[] | [.ref, .lane]]')" = '[["#51","fast"],["#52","standard"]]' ]
 }
+
+# ── Slug mode: more sub-issues than one page holds ────────────────────────────
+@test "a feature with more sub-issues than were read is refused, never listed as its first page" {
+  export FIXTURE_RESPONSES_DIR="$BATS_TEST_TMPDIR/truncated"
+  mkdir -p "$FIXTURE_RESPONSES_DIR"
+  cat >"$FIXTURE_RESPONSES_DIR/graphql-response.json" <<'JSON'
+{"data":{"repository":{"issues":{"nodes":[
+  {"number":1,"state":"OPEN","stateReason":null,
+   "labels":{"nodes":[{"name":"formann:feature"},{"name":"formann:slug:big"}]},
+   "blockedBy":{"nodes":[]},
+   "subIssues":{"pageInfo":{"hasNextPage":true},"nodes":[
+     {"number":2,"state":"CLOSED","stateReason":"COMPLETED",
+      "labels":{"nodes":[{"name":"formann:type:afk"}]},"blockedBy":{"nodes":[]}}]}}
+]}}}}
+JSON
+  run --separate-stderr "$TRACKER_SNAPSHOT" "big"
+  [ "$status" -eq 5 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"#1"*"more sub-issues"* ]]
+}

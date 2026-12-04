@@ -20,7 +20,9 @@
 ### <slug>:  Emit a JSON object describing the feature's sub-issues with their
 ###          metadata and eligibility.  Schema byte-compatible with the
 ###          local-markdown binding's output; only the `ref` value format
-###          differs (`#N` here, `<feature>/NN` there).  A feature whose
+###          differs (`#N` here, `<feature>/NN` there).  Exit 5, with no
+###          snapshot, when the parent has more sub-issues than the 100
+###          read: its first page alone could show it finished.  A feature whose
 ###          parent is closed still lists every issue it holds, none of them
 ###          eligible; an archived feature (closed, formann:archived) lists
 ###          none.
@@ -38,6 +40,7 @@ readonly _MAX_RETRIES=3
 readonly _EXIT_USAGE=2
 readonly _EXIT_TRANSIENT=3
 readonly _EXIT_COLLISION=4
+readonly _EXIT_TRUNCATED=5
 
 # ── Prerequisites ─────────────────────────────────────────────────────────────
 if ! command -v jq &>/dev/null; then
@@ -312,6 +315,7 @@ _slug_query='query($owner: String!, $name: String!, $slugLabel: String!) {
         labels(first: 30) { nodes { name } }
         blockedBy(first: 50) { nodes { number } }
         subIssues(first: 100) {
+          pageInfo { hasNextPage }
           nodes {
             number
             state
@@ -358,6 +362,14 @@ if [ "$_parent_count" -ge 2 ]; then
   echo "tracker-snapshot: slug collision: ${_parent_count} parents share label '${_slug_label}'" >&2
   echo "tracker-snapshot: remove the '${_slug_label}' label from one of: ${_parent_nums}" >&2
   exit "$_EXIT_COLLISION"
+fi
+
+# A parent with more sub-issues than the one page read: the rest are unknown,
+# and a snapshot of the first page alone could show a feature as finished
+# while issues beyond it are still open. Refuse it.
+if [ "$(printf '%s' "$_parents" | jq -r '.[0].subIssues.pageInfo.hasNextPage // false')" = "true" ]; then
+  echo "tracker-snapshot: #$(printf '%s' "$_parents" | jq -r '.[0].number') has more sub-issues than the 100 read; no snapshot of '${_slug}' is given" >&2
+  exit "$_EXIT_TRUNCATED"
 fi
 
 # 1 match — build the stream of issue nodes to process.
