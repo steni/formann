@@ -246,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
             runners_provider=runners_provider,
             board_refresh_fn=lambda: refresh_fn("manual"),
             runner_control_fn=runner_control_fn,
+            allowed_hosts=os.environ.get("FORMANN_ALLOWED_HOSTS", "").split(","),
         )
         print(
             f"Formann Outer Host listening on http://{safe_host}:{port}/ (Board + /mcp + /api/threads)",

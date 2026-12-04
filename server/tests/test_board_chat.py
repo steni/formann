@@ -242,7 +242,9 @@ class TestBoardChatBinding(unittest.TestCase):
             idx = cmd1.index("--disallowed-tools")
             self.assertEqual(cmd1[idx + 1], "Edit,Write,NotebookEdit")
             self.assertIn("--allowed-tools", cmd1)
-            self.assertIn("Bash(gh *)", cmd1[cmd1.index("--allowed-tools") + 1])
+            allowed_tools = cmd1[cmd1.index("--allowed-tools") + 1].split(",")
+            self.assertIn("Bash(gh issue *)", allowed_tools)
+            self.assertNotIn("Bash(gh *)", allowed_tools)
             self.assertNotIn("--resume", cmd1)
 
             # Simulate restart with a fresh binding instance pointing at same threads_dir

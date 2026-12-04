@@ -22,7 +22,7 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, IO
+from typing import Any, Callable, IO, Sequence
 from urllib.parse import unquote
 
 from server.core.chat_policy import InvalidThreadKeyError, ThreadBusyError
@@ -66,6 +66,43 @@ def validate_bind_host(host: str) -> str:
     raise ValueError(
         f"Refusing to bind outside Tailscale/localhost: {cleaned!r} is neither loopback nor Tailscale"
     )
+
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_SAME_SITE_FETCHES = frozenset({"same-origin", "none"})
+
+
+def _hostname(authority: str) -> str:
+    """The host of a `host[:port]` authority, lower-cased, an IPv6 literal without its brackets."""
+    value = authority.strip().lower()
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0]
+    return value.rsplit(":", 1)[0] if ":" in value else value
+
+
+def request_refusal(method: str, headers: Any, allowed_hosts: frozenset[str]) -> str | None:
+    """Why a request must not be served, or None when it may be.
+
+    The `Host` must be one the server answers to: a host in `allowed_hosts` or a
+    Tailscale name (`*.ts.net`). Any other name that merely resolves here is DNS
+    rebinding. A POST must also not come from another site's page: an `Origin`
+    has to be this very host and port, and `Sec-Fetch-Site`, when the browser
+    sends it, same-origin. A client that sends neither is no browser.
+    """
+    named = {str(name).lower(): str(value) for name, value in dict(headers).items()}
+    authority = named.get("host", "").strip().lower()
+    host = _hostname(authority)
+    if not host or not (host in allowed_hosts or host.endswith(".ts.net")):
+        return f"this server does not answer to the host {authority!r}"
+    if method != "POST":
+        return None
+    origin = named.get("origin")
+    if origin is not None and origin.strip().lower().split("://", 1)[-1] != authority:
+        return f"a page at {origin!r} may not post here"
+    fetch_site = named.get("sec-fetch-site")
+    if fetch_site is not None and fetch_site.strip().lower() not in _SAME_SITE_FETCHES:
+        return "a page on another site may not post here"
+    return None
 
 
 def _extract_description(markdown: str, fallback: str) -> str:
@@ -499,9 +536,15 @@ def create_http_server(
     board_refresh_fn: Callable[[], None] | None = None,
     runner_control_fn: Callable[[str, str], str] | None = None,
     runner_poll_seconds: float = 15.0,
+    allowed_hosts: Sequence[str] = (),
 ) -> ThreadingHTTPServer:
-    """Create a Tailscale/localhost-only HTTP server hosting the live Board, MCP, and Board Threads."""
+    """Create a Tailscale/localhost-only HTTP server hosting the live Board, MCP, and Board Threads.
+
+    It answers to the host it is bound to, to loopback, to Tailscale names and
+    to `allowed_hosts`, and takes a POST only from its own pages (`request_refusal`).
+    """
     safe_host = validate_bind_host(host)
+    answers_to = LOOPBACK_HOSTS | {_hostname(safe_host)} | {h.strip().lower() for h in allowed_hosts if h.strip()}
 
     class OuterHostHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -514,7 +557,17 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _refused(self, method: str) -> bool:
+            reason = request_refusal(method, self.headers, frozenset(answers_to))
+            if reason is None:
+                return False
+            status, ctype, data = _json_response(HTTPStatus.FORBIDDEN, {"error": reason})
+            self._send_bytes(status, ctype, data)
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if self._refused("GET"):
+                return
             clean_path = self.path.split("?", 1)[0]
             if clean_path == "/api/board/events":
                 self.send_response(HTTPStatus.OK)
@@ -574,6 +627,8 @@ def create_http_server(
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
+            if self._refused("POST"):
+                return
             clean_path = self.path.split("?", 1)[0]
             msg_key = _extract_thread_key_for_messages(clean_path)
 

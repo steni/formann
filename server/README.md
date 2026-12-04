@@ -58,7 +58,8 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   strictly `formann:status:needs-triage` only, never touching `framework/inbox.md`).
 - **`server/cli.py`** — Unified CLI entrypoint (`tick`, `serve` with
   `--repo`/`FORMANN_REPO`, `--chat-workdir`/`FORMANN_CHAT_WORKDIR`,
-  `--threads-dir`/`FORMANN_THREADS_DIR`, `--host`/`FORMANN_BIND_HOST`,
+  `--threads-dir`/`FORMANN_THREADS_DIR`, `--host`/`FORMANN_BIND_HOST`, `FORMANN_ALLOWED_HOSTS` (further host
+  names the server answers to, comma-separated),
   `--port`/`FORMANN_BIND_PORT`, `mcp-stdio`, `ingest`).
 
 ## Primary flow
@@ -97,5 +98,9 @@ decoupled from the zero-credential Sandbox Runner (`framework/runner/`).
   `test_an_opted_in_pull_request_whose_diff_cannot_be_read_is_human_eye`, `TestCiChecksPassed`).
 - **A merge is pinned to the classified sha:** Checked by
   `server/tests/test_auto_merge_conditions.py::TestGitHubForgeOptInAndPinnedMerge::test_merge_is_pinned_to_the_classified_sha`.
+- **A Board Thread's agent cannot merge, call the raw API or reach credentials:** Checked by
+  `server/tests/test_chat_tools.py::TestChatTools`.
+- **A POST from another site's page starts nothing, and a name that only resolves to the host is not served:** Checked by
+  `server/tests/test_board_request_origin.py`.
 - **Publishing never merges:** Checked by
   `server/tests/test_auto_merge_conditions.py::TestTickMergesOnlyOptedInFeatures::test_publishing_never_merges`.

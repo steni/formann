@@ -22,11 +22,25 @@ from server.core.verbs import (
 
 DISALLOWED_CHAT_TOOLS: tuple[str, ...] = ("Edit", "Write", "NotebookEdit")
 
+# The agent reads issue and pull request text that a Dispatch wrote, so whatever
+# is listed here that text can ask for. `gh` is therefore named command by
+# command: reading, commenting and tracker edits. Merging, the raw API (which
+# writes refs), workflows, releases, secrets and credentials are left out.
 ALLOWED_CHAT_TOOLS: tuple[str, ...] = (
     "Read",
     "Grep",
     "Glob",
-    "Bash(gh *)",
+    "Bash(gh issue *)",
+    "Bash(gh label list*)",
+    "Bash(gh pr view *)",
+    "Bash(gh pr list*)",
+    "Bash(gh pr diff *)",
+    "Bash(gh pr checks *)",
+    "Bash(gh pr status*)",
+    "Bash(gh pr comment *)",
+    "Bash(gh run list*)",
+    "Bash(gh run view *)",
+    "Bash(gh search *)",
     "Bash(git status*)",
     "Bash(git log*)",
     "Bash(git diff*)",
@@ -46,9 +60,10 @@ _BASE_SYSTEM_POLICY = (
     "You are Formann running inside a shared Outer Host Board Thread. "
     "You may read the codebase, diffs, and logs, run Formann skills "
     "(/triage, /grill-with-docs, /to-prd, /to-issues), update issue tracker state, "
-    "and execute explicit maintainer-requested PR actions. "
+    "and comment on pull requests. "
     "You must NEVER edit, commit, or push code directly — implementation stays in "
-    "the Sandbox Runner."
+    "the Sandbox Runner. You cannot merge a pull request: a person merges, or the "
+    "Outer Host does when the feature is opted in."
 )
 
 GENERAL_CHIPS: tuple[QuickActionChip, ...] = (
