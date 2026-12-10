@@ -154,12 +154,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thing), and its Verification summary names the entry points it tried. Its evidence-check is
   gone: whether the proof shows each criterion is `review-claims`' job, so a manual
   `review-issue` at Verify no longer checks the Evidence block; run `review-claims` for that.
-
-### Changed
 - An inbox capture commits straight away, in an `inbox:` commit of its own with
   no changelog entry.
 
 ### Fixed
+- github-issues `tracker-snapshot <slug>` no longer exits 1 without a word when an open issue carries no
+  `formann:status:*` (or category, type) label, which made the runner skip the whole feature on every
+  pass; the issue is listed with status `""` and named on stderr so it gets triaged.
 - github-issues `tracker-snapshot <slug>` lists the issues of a feature whose parent is closed but
   not archived, the closed ones `done` or `wontfix`, the parent itself included when it is its own
   work item. A single-issue feature the AFK gate closed on `done` used to snapshot with no issues,
