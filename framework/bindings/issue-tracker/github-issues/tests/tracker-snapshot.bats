@@ -332,6 +332,52 @@ JSON
   [ "$eligible_val" = "false" ]
 }
 
+@test "open sub-issue with no status, category or type label — listed with empty values, not eligible, named on stderr" {
+  # A reopened issue that was never given a state carries no formann:status:* label. The binding's contract gives it
+  # status "", and the rest of the feature must still be snapshotted.
+  export FIXTURE_RESPONSES_DIR="$BATS_TEST_TMPDIR/unlabelled-open"
+  mkdir -p "$FIXTURE_RESPONSES_DIR"
+  cat >"$FIXTURE_RESPONSES_DIR/graphql-response.json" <<'JSON'
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 1,
+            "subIssues": {
+              "nodes": [
+                {
+                  "number": 2,
+                  "state": "OPEN",
+                  "stateReason": "REOPENED",
+                  "labels": {"nodes": []},
+                  "blockedBy": {"nodes": []}
+                },
+                {
+                  "number": 3,
+                  "state": "OPEN",
+                  "stateReason": null,
+                  "labels": {"nodes": [{"name": "formann:status:ready-for-agent"}, {"name": "formann:category:enhancement"}, {"name": "formann:type:afk"}]},
+                  "blockedBy": {"nodes": []}
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+JSON
+  run --separate-stderr "$TRACKER_SNAPSHOT" "unlabelled-feature"
+  assert_success
+  [ "$(printf '%s\n' "$output" | jq -r '.issues[0] | [.status, .category, .type, .eligible] | @tsv')" = "$(printf '\t\t\tfalse')" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.issues[1] | [.status, .eligible] | @tsv')" = "$(printf 'ready-for-agent\ttrue')" ]
+  [[ "$stderr" == *"#2"*"formann:status"* ]] || { echo "stderr: $stderr"; return 1; }
+  [[ "$stderr" != *"#3"* ]] || { echo "stderr names a labelled issue: $stderr"; return 1; }
+}
+
 # ════════════════════════════════════════════════════════════════════════════════
 # Closed and archived features
 #

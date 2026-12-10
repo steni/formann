@@ -432,12 +432,16 @@ if [ -n "$_issue_json" ]; then
     elif [ "$_state" = "CLOSED" ] && [ "$_state_reason" = "NOT_PLANNED" ]; then
       _status="wontfix"
     else
-      _status="$(printf '%s' "$_label_names" | grep '^formann:status:' | head -1 | sed 's/^formann:status://')"
+      # sed, not grep: under pipefail a grep that finds no label would end the whole snapshot.
+      _status="$(printf '%s' "$_label_names" | sed -n 's/^formann:status://p' | head -1)"
+      if [ -z "$_status" ]; then
+        echo "tracker-snapshot: #$_num in feature '$_slug' has no formann:status:* label; listed with status \"\" until it is triaged" >&2
+      fi
     fi
 
     # Derive category and type from labels.
-    _category="$(printf '%s' "$_label_names" | grep '^formann:category:' | head -1 | sed 's/^formann:category://')"
-    _type_raw="$(printf '%s' "$_label_names" | grep '^formann:type:' | head -1 | sed 's/^formann:type://')"
+    _category="$(printf '%s' "$_label_names" | sed -n 's/^formann:category://p' | head -1)"
+    _type_raw="$(printf '%s' "$_label_names" | sed -n 's/^formann:type://p' | head -1)"
     # Normalise type to uppercase: afk → AFK, hitl → HITL.
     case "$_type_raw" in
       afk)  _type="AFK"  ;;
