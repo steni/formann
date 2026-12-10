@@ -155,6 +155,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone: whether the proof shows each criterion is `review-claims`' job, so a manual
   `review-issue` at Verify no longer checks the Evidence block; run `review-claims` for that.
 
+### Changed
+- An inbox capture commits straight away, in an `inbox:` commit of its own with
+  no changelog entry.
+
 ### Fixed
 - github-issues `tracker-snapshot <slug>` lists the issues of a feature whose parent is closed but
   not archived, the closed ones `done` or `wontfix`, the parent itself included when it is its own
