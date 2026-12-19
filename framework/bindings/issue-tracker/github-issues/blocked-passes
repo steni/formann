@@ -21,8 +21,11 @@
 ### here; that takes the Runner identity (ADR-0014).
 ###
 ### A comment's kind is its first line, `### <Kind> — <date>` or
-### `### <Kind> (n) — <date>` (see "Comment with `<kind>`" in BINDING.md).
-### Comments without that heading are ignored.
+### `### <Kind> (n) — <date>` (see "Comment with `<kind>`" in BINDING.md). A
+### note in brackets after the kind, as in `### Blocked (fix pass) — <date>`,
+### is read like the `(n)` suffix: the comment is still of that kind. Agents
+### write these headings, and a counter that missed a note never reached the
+### pass limit. Comments without that heading are ignored.
 ###
 ### Override the GitHub repo for tests via GH_TRACKER_REPO (owner/repo format).
 ###
@@ -88,8 +91,8 @@ printf '%s' "$_resp" | jq -r '
   | map(select((.authorAssociation // "OWNER") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a)))
   | map((.body // "") | split("\n") | (.[0] // "") | rtrimstr("\r")) as $h
   | ( [ $h | to_entries[]
-        | select(.value | test("^### (Implementation|Post-drain)( \\([0-9]+\\))? — ")) | .key ]
+        | select(.value | test("^### (Implementation|Post-drain)( \\([^()]*\\))* — ")) | .key ]
       | last // -1 ) as $impl
-  | [ $h[($impl + 1):][] | select(test("^### Blocked( \\([0-9]+\\))? — ")) ]
+  | [ $h[($impl + 1):][] | select(test("^### Blocked( \\([^()]*\\))* — ")) ]
   | length
 '

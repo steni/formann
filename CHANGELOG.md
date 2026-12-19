@@ -158,6 +158,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no changelog entry.
 
 ### Fixed
+- The github-issues binding's `blocked-passes` reads a heading with a note in brackets after its
+  kind, such as `### Blocked (fix pass) — <date>`, as that kind. An agent that added one wrote
+  Blocked comments the count never saw, so the three-pass limit never left the issue for a
+  person and the runner retried the step every pass.
 - github-issues `tracker-snapshot <slug>` no longer exits 1 without a word when an open issue carries no
   `formann:status:*` (or category, type) label, which made the runner skip the whole feature on every
   pass; the issue is listed with status `""` and named on stderr so it gets triaged.
