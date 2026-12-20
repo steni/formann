@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+###
+### comment-on-issue — github-issues binding: comment on an issue.
+###
+### Usage: comment-on-issue <#N> <Kind> <body-file>
+###
+### Realizes "Comment with `<kind>`" on an issue as a script: writes the
+### heading `### <Kind> — <YYYY-MM-DD>` (UTC; `### <Kind> (n) — <date>` on a
+### same-day same-kind collision) and posts the body file's content below it
+### on issue N. Prints the issue's ref (`#N`) on stdout. The body carries its
+### own disclaimer line, as a skill's comment does.
+###
+### The AFK runner uses it to post the Hand-over link on an issue a walk left
+### for a person. Override the GitHub repo for tests via GH_TRACKER_REPO
+### (owner/repo).
+###
+### Exit codes: 0 posted, 2 usage error (including an unreadable body file),
+### 3 API failure after retries.
+###
+
+set -eu
+set -o pipefail
+
+readonly _MAX_RETRIES=3
+
+_usage() {
+  echo "usage: comment-on-issue <#N> <Kind> <body-file>" >&2
+  exit 2
+}
+
+[ "$#" -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || _usage
+_ref="$1"
+_kind="$2"
+_body_file="$3"
+
+_num="${_ref#\#}"
+case "$_num" in
+  ''|*[!0-9]*)
+    echo "comment-on-issue: not an issue ref: '$_ref' (expected #N)" >&2
+    exit 2
+    ;;
+esac
+if [ ! -r "$_body_file" ]; then
+  echo "comment-on-issue: cannot read body file '$_body_file'" >&2
+  exit 2
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "comment-on-issue: 'jq' not found or not in PATH." >&2
+  exit 2
+fi
+
+# Same owner/repo detection as tracker-snapshot.
+if [ -n "${GH_TRACKER_REPO:-}" ]; then
+  _repo="$GH_TRACKER_REPO"
+else
+  _remote_url="$(git remote get-url origin 2>/dev/null)" || true
+  if [ -z "$_remote_url" ]; then
+    echo "comment-on-issue: no git remote 'origin'; set GH_TRACKER_REPO=owner/repo" >&2
+    exit 2
+  fi
+  _repo="$(printf '%s' "$_remote_url" | \
+    sed -E 's|^https?://[^/]*github\.com/||;s|^git@[^:]*github\.com:||;s|\.git$||')"
+  if [ -z "$_repo" ] || ! printf '%s' "$_repo" | grep -q '/'; then
+    echo "comment-on-issue: cannot parse GitHub owner/repo from '$_remote_url'" >&2
+    exit 2
+  fi
+fi
+
+_body="$(cat "$_body_file")"
+
+# Run gh with bounded retries; prints its stdout.
+_gh() {
+  local att=0 dl=1 out ec
+  while :; do
+    ec=0
+    out="$(gh "$@")" || ec=$?
+    if [ "$ec" -eq 0 ]; then
+      printf '%s' "$out"
+      return 0
+    fi
+    att=$((att + 1))
+    if [ "$att" -ge "$_MAX_RETRIES" ]; then
+      echo "comment-on-issue: API request failed after $_MAX_RETRIES attempts: gh $1 $2" >&2
+      exit 3
+    fi
+    sleep "$dl"
+    dl=$((dl * 2))
+  done
+}
+
+_date="$(date -u +%Y-%m-%d)"
+_prior="$(_gh issue view "$_num" --repo "$_repo" --json comments)"
+_n="$(printf '%s' "$_prior" | jq -r --arg kind "### $_kind" --arg date "$_date" '
+  [ (.comments // [])[] | (.body // "") | split("\n") | (.[0] // "") | rtrimstr("\r")
+    | select(startswith($kind) and (ltrimstr($kind) | test("^( \\([0-9]+\\))? — " + $date + "$"))) ]
+  | length')"
+if [ "$_n" -eq 0 ]; then
+  _heading="### $_kind — $_date"
+else
+  _heading="### $_kind ($((_n + 1))) — $_date"
+fi
+
+_gh issue comment "$_num" --repo "$_repo" --body "$(printf '%s\n\n%s\n' "$_heading" "$_body")" >/dev/null
+printf '#%s\n' "$_num"

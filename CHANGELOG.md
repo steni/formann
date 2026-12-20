@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- AFK runner: the **Hand-over** (#2763). When a walk leaves an issue for a person (its manifest
+  ran out with the issue in review, or a step stayed Blocked to the pass limit) and its work
+  reached the Shared remote, the runner runs the consumer's optional executable
+  `runner/hand-over` on the host with the issue ref as `$1` and `RUNNER_FEATURE` set, under
+  `RUNNER_HAND_OVER_TIMEOUT_SECONDS` (default 900). The first `link: <url>` line of its stdout
+  is posted as one `Hand-over` comment on the issue. No link, a non-zero exit or the time
+  limit posts nothing and logs one line; the Hand-over never changes the issue's state, the
+  walk's outcome or the pass's.
+- Issue-tracker bindings: a `comment-on-issue <ref> <Kind> <body-file>` script in both
+  github-issues and local-markdown, realizing "Comment with `<kind>`" on an issue. A bats
+  source check holds that runner code writes issue comments only through it.
 - AFK runner: **Preflight** (#2762). A consumer's optional executable `runner/preflight` runs on
   the host, with the feature slug as `$1`, before every walk in drain mode and with `--feature`,
   after the Claim is taken. Exit `0` lets the walk go ahead and writes nothing. Any other exit

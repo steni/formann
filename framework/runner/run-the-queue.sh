@@ -149,6 +149,10 @@ source "$HERE/post-drain.sh"
 # and says so on the feature.
 # shellcheck source=preflight.sh
 source "$HERE/preflight.sh"
+# The Hand-over: the consumer's optional `runner/hand-over` runs when a walk
+# leaves an issue for a person, and the link it prints is posted on the issue.
+# shellcheck source=hand-over.sh
+source "$HERE/hand-over.sh"
 
 # === Configuration =========================================================
 
@@ -4073,6 +4077,11 @@ walk_post_implement_steps() {
         fi
         record_dispatch "$feature" "$nn" "$ref" "$blocked_combined_label" \
           "$iter_duration" "$step_logs" "$total_attempts"
+        # Left for a person at the pass limit: the Hand-over, unless the
+        # Shared remote refused the branch (it would not hold the work).
+        if [ "$item_action" = "left-for-human" ] && [ "${RUNNER_PUBLISH_PARKED:-0}" -ne 1 ]; then
+          run_hand_over "$feature" "$ref" "$log_dir/$log_basename-hand-over"
+        fi
         return 0
         ;;
 
@@ -4185,6 +4194,7 @@ walk_post_implement_steps() {
   clear_blocked_marker "$feature" "$nn"
   record_dispatch "$feature" "$nn" "$ref" "left-for-human" \
     "$(( impl_duration + total_item_seconds ))" "$step_logs" "$total_attempts"
+  run_hand_over "$feature" "$ref" "$log_dir/$log_basename-hand-over"
   return 0
 }
 
@@ -5217,13 +5227,26 @@ post_feature_comment() {
     return 1
   fi
   FEATURE_COMMENT_REF="$(printf '%s\n' "$out" | awk 'NF { l = $0 } END { print l }')"
-  head_after="$(git -C "$HOST_CHECKOUT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-  if [ -n "$head_after" ] && [ "$head_after" != "$head_before" ]; then
-    if ! propagate_feature "$feature"; then
-      echo "[$(now_clock)] runner: the $kind comment's commit on $feature could not be propagated"
-    fi
+  if propagate_tracker_comment "$feature" "$kind" "$head_before"; then
     RUNNER_LAST_PROPAGATION=""
     RUNNER_PUBLISH_PARKED=0
+  fi
+  return 0
+}
+
+# Propagate the commit a git-tracked binding (local-markdown) made in the
+# runner-checkout for a comment of kind $2 on feature $1, so the per-dispatch
+# re-sync doesn't wipe it. $3 is the checkout's HEAD before the comment.
+# Return: 0 when there was a commit to propagate (whether or not it went
+# through, which is logged); 1 when the binding committed nothing.
+propagate_tracker_comment() {
+  local feature="$1" kind="$2" head_before="$3" head_after
+  head_after="$(git -C "$HOST_CHECKOUT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+  if [ -z "$head_after" ] || [ "$head_after" = "$head_before" ]; then
+    return 1
+  fi
+  if ! propagate_feature "$feature"; then
+    echo "[$(now_clock)] runner: the $kind comment's commit on $feature could not be propagated"
   fi
   return 0
 }

@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+###
+### comment-on-issue — local-markdown binding: comment on an issue.
+###
+### Usage: comment-on-issue <feature>/<NN> <Kind> <body-file>
+###
+### Realizes "Comment with `<kind>`" on an issue as a script: appends a
+### `### <Kind> — <YYYY-MM-DD>` subsection (UTC; `### <Kind> (n) — <date>` on
+### a same-day same-kind collision) with the body file's content at the bottom
+### of the issue file's `## Comments` section
+### (`.features/<feature>/issues/<NN>-<slug>.md`), creating the section when
+### missing, and commits it as a `tracker:` commit — the verb is not done
+### until committed. Prints the issue's ref on stdout. The body carries its own
+### disclaimer line, as a skill's comment does.
+###
+### The AFK runner uses it to post the Hand-over link on an issue a walk left
+### for a person, writing into its runner-checkout (TRACKER_CHECKOUT_DIR) and
+### then propagating the commit like a dispatch's.
+###
+### Checkout resolution (a git work tree; the commit lands on its HEAD):
+###   1. TRACKER_CHECKOUT_DIR.
+###   2. PWD-walk to the `.formann` ancestor.
+###
+### Exit codes: 0 posted, 1 no issue file for the ref or commit failed,
+### 2 usage error (including an unreadable body file).
+###
+### Bash 3.2 compatible (macOS default).
+###
+
+set -eu
+set -o pipefail
+
+usage() {
+  echo "usage: comment-on-issue <feature>/<NN> <Kind> <body-file>" >&2
+  exit 2
+}
+
+[ "$#" -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || usage
+ref="$1"
+kind="$2"
+body_file="$3"
+
+feature="${ref%/*}"
+nn="${ref##*/}"
+if [ "$feature" = "$ref" ] || [ -z "$feature" ] || [ -z "$nn" ]; then
+  echo "comment-on-issue: not an issue ref: '$ref' (expected <feature>/<NN>)" >&2
+  exit 2
+fi
+case "$nn" in
+  *[!0-9]*)
+    echo "comment-on-issue: not an issue ref: '$ref' (expected <feature>/<NN>)" >&2
+    exit 2
+    ;;
+esac
+case "$feature" in
+  */*)
+    echo "comment-on-issue: not an issue ref: '$ref' (expected <feature>/<NN>)" >&2
+    exit 2
+    ;;
+esac
+if [ ! -r "$body_file" ]; then
+  echo "comment-on-issue: cannot read body file '$body_file'" >&2
+  exit 2
+fi
+
+if [ -n "${TRACKER_CHECKOUT_DIR:-}" ]; then
+  root="$TRACKER_CHECKOUT_DIR"
+else
+  walk_dir="$PWD"
+  root=""
+  while [ "$walk_dir" != "/" ]; do
+    if [ -e "$walk_dir/.formann" ]; then
+      root="$walk_dir"
+      break
+    fi
+    walk_dir="$(dirname "$walk_dir")"
+  done
+  if [ -z "$root" ]; then
+    echo "comment-on-issue: could not find .formann ancestor from $PWD; set TRACKER_CHECKOUT_DIR to override" >&2
+    exit 2
+  fi
+fi
+
+file=""
+for candidate in "$root/.features/$feature/issues/$nn"-*.md; do
+  [ -f "$candidate" ] || continue
+  file="$candidate"
+  break
+done
+if [ -z "$file" ]; then
+  echo "comment-on-issue: no issue file for '$ref' in $root/.features/$feature/issues" >&2
+  exit 1
+fi
+rel="${file#"$root"/}"
+
+body="$(cat "$body_file")"
+date="$(date -u +%Y-%m-%d)"
+
+# Same-day same-kind headings already in `## Comments` (fenced blocks skipped).
+n="$(awk -v pre="### $kind" -v date="$date" '
+  { sub(/\r$/, "") }
+  /^```/ { fence = !fence; next }
+  fence { next }
+  /^## / { in_comments = ($0 == "## Comments"); next }
+  !in_comments { next }
+  index($0, pre) == 1 {
+    rest = substr($0, length(pre) + 1)
+    if (rest == " — " date || rest ~ ("^ \\([0-9]+\\) — " date "$")) count++
+  }
+  END { print count + 0 }
+' "$file")"
+if [ "$n" -eq 0 ]; then
+  heading="### $kind — $date"
+else
+  heading="### $kind ($((n + 1))) — $date"
+fi
+
+has_comments="$(awk '
+  /^```/ { fence = !fence; next }
+  !fence && $0 == "## Comments" { found = 1 }
+  END { print found + 0 }
+' "$file")"
+
+# Comments sit at the bottom of the file, so appending lands at the bottom
+# of `## Comments`.
+{
+  if [ "$has_comments" -eq 0 ]; then
+    printf '\n## Comments\n'
+  fi
+  printf '\n%s\n\n%s\n' "$heading" "$body"
+} >>"$file"
+
+ident=()
+if [ -z "$(git -C "$root" config user.email 2>/dev/null || true)" ]; then
+  ident=(-c user.name=formann-runner -c user.email=runner@localhost)
+fi
+if ! git -C "$root" add -- "$rel" \
+    || ! git -C "$root" ${ident[@]+"${ident[@]}"} commit --quiet \
+        -m "tracker: $ref — $kind" -- "$rel"; then
+  echo "comment-on-issue: could not commit $rel in $root" >&2
+  exit 1
+fi
+printf '%s\n' "$ref"

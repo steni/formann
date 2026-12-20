@@ -448,7 +448,15 @@ A claim left behind by a runner that was killed outright (`kill -9`, power loss)
 | `RUNNER_CLAIM_STALE_AFTER` | `1800` | Seconds after its last heartbeat at which a claim is stale and may be taken over. |
 | `RUNNER_CLAIM_HEARTBEAT_SECONDS` | stale-after / 3 (`600`) | Seconds between heartbeats while a dispatch runs. Pre-flight (`claim-knobs`) refuses a value that is not a whole number above 0, or not below `RUNNER_CLAIM_STALE_AFTER`. |
 
-## Pausing a machine, and Preflight
+## Hand-over
+
+When a walk leaves an issue for a person, the maintainer needs something to look at. A consumer opts in with an executable `runner/hand-over` in the host repo (found the way `runner/sandbox-env` is); without one, nothing changes.
+
+- **When.** After a walk whose manifest ran out with the issue still at `in-review` (`left-for-human`, an implement-only run included), or whose step stayed Blocked to the pass limit (`left-for-human (blocked: …)`). Not after a walk that ends `done`, a failed step, a Blocked step below the limit (a later pass walks it again), or a walk whose publish parked (the branch does not hold the work).
+- **How.** On the host, in the consumer root, with the issue's ref as `$1`, `RUNNER_FEATURE` set to the feature slug, stdin from `/dev/null` and the host's environment, under a time limit of `RUNNER_HAND_OVER_TIMEOUT_SECONDS` (default `900`): at the limit it gets SIGTERM, then SIGKILL five seconds later. Its stdout and stderr go to `<NN>-hand-over.stdout.log` and `.stderr.log` beside the walk's step logs. The Claim is heart-beaten while it runs.
+- **Contract.** Start what the maintainer can look at (a running copy of the branch, say) and print its address on a stdout line `link: <url>`. Only the first such line counts.
+- **What the runner does with it.** The link becomes one `Hand-over` comment on the issue, posted through the binding's `comment-on-issue` (under local-markdown, a `tracker:` commit propagated at once). No link, a non-zero exit, the time limit, or a `comment-on-issue` that fails posts nothing and writes one log line. The Hand-over never changes the issue's state, the walk's outcome or the pass's.
+
 
 A runner whose machine is paused skips its passes. A machine is paused while the Shared remote has `refs/formann/paused/<machine>` (its `RUNNER_MACHINE` or hostname, as in a claim) or `refs/formann/paused/all`. The idle loop checks before each pass (stop reason `paused`), and the drain before it claims each feature (`skipped: paused`). Other machines keep walking. Pause one by hand with `git push <remote> HEAD:refs/formann/paused/<machine>`; resume it by deleting the ref, `git push <remote> :refs/formann/paused/<machine>`.
 
@@ -494,6 +502,7 @@ This map covers the modules on the branch-end path; the rest of the runner is de
 | Post-drain phase (`post-drain.sh`) | Runs the manifest's steps on the host from the first one, then records how it ended: ok mark; a Note then the failed mark; a Blocked comment (failed at the third consecutive Blocked pass). Comments always come before the mark. | `maybe_run_post_drain`, `run_post_drain_phase`, `post_drain_conclude`, `post_drain_reset_blocked_passes` |
 | Auto-merge opt-in (`auto-merge-opt-in`) | Grants, revokes and reads a feature's opt-in (`refs/formann/auto-merge/<feature>`) from the maintainer's session, announcing each change with a Note on the parent. Not on the branch-end path: the runner may only read it. | `auto-merge-opt-in grant\|revoke\|read <feature>` |
 | Preflight gate (`preflight.sh`) | Runs the consumer's `runner/preflight` before every walk; on a failure, pauses this machine with `refs/formann/paused/<machine>`, posts the `Paused` comment and ends the pass. | `preflight_gate`, `preflight_dependencies`, `paused_comment_body`, `pause_ref` |
+| Hand-over (`hand-over.sh`) | Runs the consumer's `runner/hand-over` after a walk left an issue for a person, under a time limit, and posts the link it prints as a `Hand-over` comment through `comment-on-issue`. Never changes an outcome. | `run_hand_over`, `hand_over_link`, `post_issue_comment` |
 | Tracker comments (`run-the-queue.sh`) | Posts a comment of a kind on a feature's parent through the binding's `comment-on-feature`, propagating a git-tracked binding's commit. | `post_feature_comment`, `post_claim_note`, `read_blocked_passes` |
 
 ### Primary flow (a branch end)
@@ -512,6 +521,7 @@ This map covers the modules on the branch-end path; the rest of the runner is de
 | `post-drain-marks.sh` is the only writer of the post-drain refs. | `tests/post-drain-marks.bats`: "structural claim — post-drain-marks.sh is the only writer of the post-drain refs" (and its red counterpart). |
 | No runner code path grants or revokes an Auto-merge opt-in: `run-the-queue.sh` and the scripts it sources never call `auto-merge-opt-in grant\|revoke` or write an auto-merge ref. | `tests/auto-merge-opt-in.bats`: "structural claim — no runner code path calls grant or revoke" (and its red counterpart). |
 | The Preflight gate is the only runner code that sets a pause ref, it sets only its own machine's (`pause_ref` names `claim_machine`), and no runner code deletes one. | `tests/preflight.bats`: "only the Preflight gate sets a pause ref, only its own machine's, and nothing deletes one" (and its red counterpart). |
+| Runner code writes issue comments only through the binding's `comment-on-issue` (in `post_issue_comment`), and never through `gh`. | `tests/hand-over.bats`: "runner code writes issue comments only through comment-on-issue" (and its red counterpart). |
 | Every mark write is a lease on the value last read; a refused lease is never forced. | `tests/post-drain-marks.bats`: "set — a refused lease … is reported, and the other writer's value stands"; the forced-push half is `unchecked`. |
 
 ## Post-drain phase
