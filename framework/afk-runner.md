@@ -445,6 +445,7 @@ The runner stops on one of these run-level reasons. Pre-flight-phase stops and l
 - **`propagation-error`** — a parking-ref publish failed inside a feature's dispatch loop. The entire drain halts; no subsequent feature is considered. Exit 1.
 - A Shared-remote push refused inside a feature's loop is **not** a run-level stop: that feature's section reads `parked` and the drain moves on to the next feature.
 - A feature another runner holds a **Claim** on is skipped before its first dispatch — its section reads `held-by <machine>` — and the drain moves on to the next feature. A stale claim (no heartbeat for `RUNNER_CLAIM_STALE_AFTER` seconds, default thirty minutes) is taken over instead. The holder heart-beats between dispatches and, through a companion process, every `RUNNER_CLAIM_HEARTBEAT_SECONDS` (default a third of stale-after) while a dispatch runs, so a long dispatch never makes a live claim look stale. A feature whose claim another runner took over mid-drain stops after the dispatch in flight — its section reads `taken-over-by <machine>` — and the drain moves on. See *Claims across machines* in the runner README.
+- **`paused (preflight)`** — the consumer's Preflight (`runner/preflight`) failed before a walk on some feature. That walk did not start: the runner pushed `refs/formann/paused/<machine>` to the Shared remote, posted a `Paused` comment on the feature's parent, released the Claim, and no later feature is considered. The feature's section reads `paused`. Exit 0. Every later pass on that machine skips as `paused` until the maintainer deletes the ref. See *Pausing a machine, and Preflight* in the runner README.
 - **`discovery-failed`** — `tracker-snapshot --list` exited non-zero or returned unparseable JSON. Surfaces as `preflight-abort: discovery` in the existing pre-flight stop family. Exit 2.
 
 ### Narrowed modes (`--feature`, `--issue`)
@@ -454,6 +455,7 @@ The runner stops on one of these run-level reasons. Pre-flight-phase stops and l
 - **`snapshot-failed`** — `tracker-snapshot` exited non-zero mid-loop (corrupt runner-checkout, jq missing, binding-implementation crash). Exit 1.
 - **`propagation-error`** — a parking-ref publish failed during a dispatch. The loop halts. Exit 1.
 - **`publish-parked`** — the Shared remote refused a fast-forward (its feature branch has commits the runner lacks), or the push failed. The work is on the parking ref; the loop stops on this feature. Exit 0.
+- **`paused (preflight)`** — the consumer's Preflight failed before a walk; the walk did not start, the machine is paused, and the Claim is released (as in drain mode). Exit 0.
 - **`held-by <machine>`** (`--feature`) — another runner holds the feature's Claim; nothing is dispatched. `claim-failed` when the claim couldn't be taken. Exit 0.
 - **`taken-over-by <machine>`** (`--feature`) — a heartbeat found the feature's Claim taken over by another runner; the loop stopped after the dispatch in flight, leaving the claim to its new holder. Exit 0.
 
@@ -464,7 +466,7 @@ Single-dispatch mode (`--issue <ref>`) reports `single-dispatch (success|failure
 - **`interrupted-during-preflight`** — Ctrl-C during pre-flight (image build, mvn-cache init, network setup, token retrieval, runner-checkout sync). Handled by a separate trap (`handle_preflight_signal`) installed before `preflight` and replaced by the loop-phase trap once pre-flight succeeds. No dispatches ran; SUMMARY.md's table is empty.
 - **`preflight-abort: <invariant>`** — a pre-flight invariant tripped before the loop began. SUMMARY.md replaces the per-issue table with a single line naming the failing invariant.
 
-There is no wall-time cap, no daemon mode, no pause file. The runner is always invoked explicitly and runs to one of the conditions above.
+There is no wall-time cap, no daemon mode, no pause file: a machine is paused only by a pause ref on the Shared remote. The runner is always invoked explicitly and runs to one of the conditions above.
 
 ## Per-run output
 

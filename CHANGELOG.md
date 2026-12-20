@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- AFK runner: **Preflight** (#2762). A consumer's optional executable `runner/preflight` runs on
+  the host, with the feature slug as `$1`, before every walk in drain mode and with `--feature`,
+  after the Claim is taken. Exit `0` lets the walk go ahead and writes nothing. Any other exit
+  starts no walk: the runner pushes `refs/formann/paused/<this machine>` to the Shared remote
+  (never overwriting one), posts one `Paused` comment on the feature's parent quoting each
+  `<dependency>: <reason>` line of its stdout with the command that resumes the machine, releases
+  the Claim and ends the pass. Every later pass on that machine skips as paused until the
+  maintainer deletes the ref; other machines keep walking. A bats source check holds that the
+  gate is the only runner code that sets a pause ref, only its own machine's, and that nothing
+  deletes one. The README now documents pausing a machine by hand, too.
 - AFK runner: a post-implement manifest entry that is not a `*.md` prompt is a **command step**,
   an executable the runner runs in a fresh sandbox container instead of `claude -p`, for work
   with one right answer. It runs with the issue ref as `$1`, `RUNNER_ISSUE` and `RUNNER_FEATURE`

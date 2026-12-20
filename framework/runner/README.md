@@ -448,6 +448,19 @@ A claim left behind by a runner that was killed outright (`kill -9`, power loss)
 | `RUNNER_CLAIM_STALE_AFTER` | `1800` | Seconds after its last heartbeat at which a claim is stale and may be taken over. |
 | `RUNNER_CLAIM_HEARTBEAT_SECONDS` | stale-after / 3 (`600`) | Seconds between heartbeats while a dispatch runs. Pre-flight (`claim-knobs`) refuses a value that is not a whole number above 0, or not below `RUNNER_CLAIM_STALE_AFTER`. |
 
+## Pausing a machine, and Preflight
+
+A runner whose machine is paused skips its passes. A machine is paused while the Shared remote has `refs/formann/paused/<machine>` (its `RUNNER_MACHINE` or hostname, as in a claim) or `refs/formann/paused/all`. The idle loop checks before each pass (stop reason `paused`), and the drain before it claims each feature (`skipped: paused`). Other machines keep walking. Pause one by hand with `git push <remote> HEAD:refs/formann/paused/<machine>`; resume it by deleting the ref, `git push <remote> :refs/formann/paused/<machine>`.
+
+**Preflight** pauses a machine when something a walk needs from outside the code is broken: a full disk, an unreachable package registry, an evidence bucket that refuses writes, a dirty checkout. A consumer opts in with an executable `runner/preflight` in the host repo (found the way `runner/sandbox-env` is). Without one, nothing changes.
+
+- **When.** Before every walk (an issue's `/implement` with its post-implement steps, or a Blocked re-walk) in drain mode and with `--feature`, after the feature's Claim is taken and the runner-checkout synced. `--issue` runs no Preflight.
+- **How.** On the host, in the consumer root, with the feature slug as `$1`, stdin from `/dev/null` and the host's environment. Its stdout goes to `preflight-<feature>-<NN>.stdout.log` in the run (or pass) folder, its stderr beside it.
+- **Contract.** Exit `0`: the walk goes ahead, and nothing is written. Any other exit: the check failed. Name each failing dependency on a stdout line of its own, `<dependency>: <reason>` (for example `disk: 2 GB free on /, 10 GB needed`); other lines stay in the log only. Keep it quick, side-effect free and safe to run before every walk.
+- **On failure** the walk does not start. The runner pushes `refs/formann/paused/<this machine>` to the Shared remote: a parentless commit whose message names the machine, the feature, the time and the failing lines (`git fetch <remote> refs/formann/paused/<machine> && git log -1 FETCH_HEAD`). It never overwrites an existing pause ref. It posts one `Paused` comment on the feature's parent through `comment-on-feature`, naming the machine, quoting each `<dependency>: <reason>` line, pointing at the log and giving the command that resumes the machine. It then ends the pass: the feature shows as `paused (Preflight failed before a walk)` in `SUMMARY.md` with what it dispatched before, its Claim is released, and no later feature is drained. Every later pass on that machine skips as paused.
+- **To resume**, fix what failed and delete the pause ref: `git push <remote> :refs/formann/paused/<machine>`. The runner never deletes a pause ref; the next pass after you delete it runs Preflight again before its first walk.
+- **No Shared remote:** there is nothing to pause on. A failing Preflight stops that walk and the pass and logs what failed, but posts nothing, since it would post again every pass. The next pass runs Preflight again.
+
 ## Auto-merge opt-in
 
 A feature's **Auto-merge opt-in** (ADR-0015) is the ref `refs/formann/auto-merge/<feature>` on the Shared remote (`RUNNER_SHARED_REMOTE`, default `origin`), pointing at a parentless commit (empty tree) whose message reads `feature: <feature>`, `granted-by: <git user.name>`, `granted-at: <UTC ISO-8601>`. Without a Shared remote it is a local ref of the same name in the host repo. `/to-prd` grants it when the grilling said yes; the maintainer can grant or revoke it by hand. It is never set by the runner or a Dispatch, and it is not a release.
@@ -480,6 +493,7 @@ This map covers the modules on the branch-end path; the rest of the runner is de
 | Post-drain mark store (`post-drain-marks.sh`) | Reads and writes the ok and failed marks (`refs/formann/post-drained/<feature>`, `refs/formann/post-drain-failed/<feature>`) at a tip; reads a feature's tip; lists every tip and mark in one read. | `post_drain_marks read\|set`, `post_drain_tip`, `post_drain_refs_listing` |
 | Post-drain phase (`post-drain.sh`) | Runs the manifest's steps on the host from the first one, then records how it ended: ok mark; a Note then the failed mark; a Blocked comment (failed at the third consecutive Blocked pass). Comments always come before the mark. | `maybe_run_post_drain`, `run_post_drain_phase`, `post_drain_conclude`, `post_drain_reset_blocked_passes` |
 | Auto-merge opt-in (`auto-merge-opt-in`) | Grants, revokes and reads a feature's opt-in (`refs/formann/auto-merge/<feature>`) from the maintainer's session, announcing each change with a Note on the parent. Not on the branch-end path: the runner may only read it. | `auto-merge-opt-in grant\|revoke\|read <feature>` |
+| Preflight gate (`preflight.sh`) | Runs the consumer's `runner/preflight` before every walk; on a failure, pauses this machine with `refs/formann/paused/<machine>`, posts the `Paused` comment and ends the pass. | `preflight_gate`, `preflight_dependencies`, `paused_comment_body`, `pause_ref` |
 | Tracker comments (`run-the-queue.sh`) | Posts a comment of a kind on a feature's parent through the binding's `comment-on-feature`, propagating a git-tracked binding's commit. | `post_feature_comment`, `post_claim_note`, `read_blocked_passes` |
 
 ### Primary flow (a branch end)
@@ -497,6 +511,7 @@ This map covers the modules on the branch-end path; the rest of the runner is de
 | The Post-drain due rule is pure: no I/O. | `tests/post-drain.bats`: "post_drain_due — does no I/O" (runs it with only `jq` on `PATH`, no repo, an empty working directory). |
 | `post-drain-marks.sh` is the only writer of the post-drain refs. | `tests/post-drain-marks.bats`: "structural claim — post-drain-marks.sh is the only writer of the post-drain refs" (and its red counterpart). |
 | No runner code path grants or revokes an Auto-merge opt-in: `run-the-queue.sh` and the scripts it sources never call `auto-merge-opt-in grant\|revoke` or write an auto-merge ref. | `tests/auto-merge-opt-in.bats`: "structural claim — no runner code path calls grant or revoke" (and its red counterpart). |
+| The Preflight gate is the only runner code that sets a pause ref, it sets only its own machine's (`pause_ref` names `claim_machine`), and no runner code deletes one. | `tests/preflight.bats`: "only the Preflight gate sets a pause ref, only its own machine's, and nothing deletes one" (and its red counterpart). |
 | Every mark write is a lease on the value last read; a refused lease is never forced. | `tests/post-drain-marks.bats`: "set — a refused lease … is reported, and the other writer's value stands"; the forced-push half is `unchecked`. |
 
 ## Post-drain phase

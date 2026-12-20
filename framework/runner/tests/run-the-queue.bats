@@ -8804,10 +8804,13 @@ setup_runner_remote_test() {
 @test "regression guard — no git push in runner source scripts" {
   # Pin that the runner scripts never call 'git push'. The runner propagates
   # via `git fetch` (host fetches from runner-checkout); a `git push` would
-  # widen the mutation surface and break the sandbox model.
+  # widen the mutation surface and break the sandbox model. Comment lines and
+  # text the runner prints for the maintainer (a resume command in a Paused
+  # comment) are not calls.
   local count
-  count="$(grep -RIn "git push" "$BATS_TEST_DIRNAME/../" \
-    --include="*.sh" 2>/dev/null | wc -l | tr -d ' ')"
+  count="$(grep -RIh "git push" "$BATS_TEST_DIRNAME/../" \
+    --include="*.sh" 2>/dev/null \
+    | grep -Ev '^[[:space:]]*(#|printf |echo )' | wc -l | tr -d ' ')"
   [ "$count" -eq 0 ]
 }
 

@@ -144,6 +144,11 @@ source "$HERE/post-drain-marks.sh"
 # Claim is released.
 # shellcheck source=post-drain.sh
 source "$HERE/post-drain.sh"
+# The Preflight gate: the consumer's optional `runner/preflight` runs before
+# every walk, and a failure pauses this machine (refs/formann/paused/<machine>)
+# and says so on the feature.
+# shellcheck source=preflight.sh
+source "$HERE/preflight.sh"
 
 # === Configuration =========================================================
 
@@ -1047,6 +1052,12 @@ format_multi_feature_summary_md() {
         in_drained = 1;
         in_table = 1;
       }
+      else if (outcome == "paused") {
+        printf "## %s — paused (Preflight failed before a walk)\n\n", feature;
+        emit_table_header();
+        in_drained = 1;
+        in_table = 1;
+      }
       else if (substr(outcome, 1, 14) == "taken-over-by ") {
         printf "## %s — %s (stopped after its current dispatch)\n\n", feature, outcome;
         emit_table_header();
@@ -1454,7 +1465,7 @@ record_feature_outcome() {
 
 # Emit the interleaved F/I record stream that `format_multi_feature_summary_md`
 # consumes. Walks per-feature outcomes in encounter order; for each drained
-# (or parked) feature, appends the matching `RUN_DISPATCHES` rows (those whose ref's
+# (or parked, or paused) feature, appends the matching `RUN_DISPATCHES` rows (those whose ref's
 # feature segment equals the feature). Skipped / feature-snapshot-failed
 # features contribute only the F record.
 print_multi_feature_records() {
@@ -1464,7 +1475,7 @@ print_multi_feature_records() {
     feature="${rec%%|*}"
     outcome="${rec#*|}"
     printf 'F|%s|%s\n' "$feature" "$outcome"
-    if { [ "$outcome" = "drained" ] || [ "$outcome" = "parked" ] \
+    if { [ "$outcome" = "drained" ] || [ "$outcome" = "parked" ] || [ "$outcome" = "paused" ] \
           || [ "${outcome#taken-over-by }" != "$outcome" ]; } \
         && [ "${#RUN_DISPATCHES[@]}" -gt 0 ]; then
       local d_rec d_feature
@@ -4690,10 +4701,17 @@ run_loop() {
       return 1
     fi
 
+    local dispatch_dir="${RUN_PASS_DIR:-$RUN_DIR}"
+
+    # Preflight: the consumer's check of what the walk needs from outside the
+    # code. A failure pauses this machine and ends the pass (preflight.sh).
+    if ! preflight_gate "$TARGET_FEATURE" "$dispatch_dir/preflight-$TARGET_FEATURE-$nn_sel"; then
+      return 0
+    fi
+
     RUNNER_LAST_PROPAGATION=""
     RUNNER_PUBLISH_PARKED=0
     local dispatch_rc=0
-    local dispatch_dir="${RUN_PASS_DIR:-$RUN_DIR}"
     if [ -n "$retry_step" ]; then
       retry_blocked_walk "$TARGET_FEATURE" "$nn_sel" "$dispatch_dir" "$retry_step" || dispatch_rc=$?
     else
@@ -4834,6 +4852,9 @@ run_drain() {
       runaway-halt*)
         echo "[$(now_clock)] runner: runaway guard halting drain"
         return 1 ;;
+      "paused (preflight)")
+        echo "[$(now_clock)] runner: paused by Preflight; ending the pass"
+        return 0 ;;
     esac
 
     if [ "$RUNNER_INTERRUPTED" -eq 1 ]; then
@@ -5080,6 +5101,13 @@ drain_claimed_feature() {
     runaway-halt*)
       # Runaway guard fired inside this feature's loop. Leak the stop reason
       # through to run_drain so the outer drain halts immediately.
+      RUN_STOP_REASON="$inner_reason"
+      ;;
+    paused\ \(preflight\))
+      # Preflight failed before a walk and paused this machine. Record the
+      # feature (with what it dispatched before) and leak the stop reason
+      # through to run_drain, which ends the pass.
+      record_feature_outcome "$feature" "paused"
       RUN_STOP_REASON="$inner_reason"
       ;;
     snapshot-failed)
