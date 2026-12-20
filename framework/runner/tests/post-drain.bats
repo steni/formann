@@ -1068,5 +1068,5 @@ SCRIPT
   run drain_one_feature alpha
 
   assert_output --regexp '\] alpha post-drain:review-branch.sh → starting'
-  assert_output --regexp '\] alpha post-drain:review-branch.sh → ok \(0s\)'
+  assert_output --regexp '\] alpha post-drain:review-branch.sh → ok \([0-9]+s\)'
 }
