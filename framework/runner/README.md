@@ -190,7 +190,7 @@ at `.runner-state/runs/<YYYYMMDD-HHMMSS>/` containing:
 | `<NN>.stderr.log` / `<feature>/<NN>.stderr.log` | The implement dispatch's stderr (diagnostic/crash text). Retained for forensics only — the classifier never reads it (the spike proved it carries no transport signal). |
 | `<NN>.summary.md` / `<feature>/<NN>.summary.md` | The implement dispatch's readable closing message, extracted from the terminal `result` event — the skim-the-outcome artifact. This is what the SUMMARY table links. |
 | `<NN>.exit` / `<feature>/<NN>.exit` | Per-issue implement-dispatch exit code (a bare integer). |
-| `<NN>-<step>-<label>.{stdout.jsonl,stderr.log,summary.md}` (narrowed) / `<feature>/…` (drain) | The same three per-dispatch artifacts for each post-implement walk step, e.g. `01-01-review.stdout.jsonl` for the default single `review` step. One set per step that ran; absent when the implement stage failed and the walk never started. |
+| `<NN>-<step>-<label>.{stdout.jsonl,stderr.log,summary.md}` (narrowed) / `<feature>/…` (drain) | The same three per-dispatch artifacts for each post-implement walk step, e.g. `01-01-review.stdout.jsonl` for the default single `review` step. A command step writes plain-text `.stdout.log` in place of `.stdout.jsonl`, and its summary is its stdout's last 20 lines. One set per step that ran; absent when the implement stage failed and the walk never started. |
 | `pass-<NNNN>/` (`--idle` only) | One directory per pass that dispatched anything: its own `SUMMARY.md` (same shape as the run's), and that pass's per-issue artifacts (the rows above) inside it instead of directly in the run dir. |
 | `SUMMARY.md` | Markdown end-of-run summary. With `--idle`, it ends with a `## Passes` index linking every `pass-<NNNN>/SUMMARY.md`. Narrowed modes: feature heading + flat per-issue table. Drain mode: `# AFK runner — multi-feature drain` heading + per-feature sections (`## <feature> — drained` or `## <feature> — parked (Shared remote refused the fast-forward)` with nested per-issue table, or `## <feature> — skipped: <reason>` / `## <feature> — held-by <machine>` / `## <feature> — feature-snapshot-failed` one-liner; `## <feature> — taken-over-by <machine> (stopped after its current dispatch)` with the table of what it dispatched before). Pre-flight aborts replace the table with a single line naming the failing invariant. |
 
@@ -587,9 +587,32 @@ After removal, the next `run-the-queue.sh` invocation will see the ref as eligib
 After a successful AFK `/implement` shipping, the runner walks a
 Consumer-owned **post-implement manifest** of follow-on steps, each
 dispatched in its own fresh sandbox container. The manifest lives at
-`runner/manifest.md`; each non-blank, non-comment line is a prompt path
+`runner/manifest.md`; each non-blank, non-comment line is a step path
 resolved against the consumer root (`runner/`) first, then the framework root
 (`framework/runner/steps/`). The step label is the filename without `.md`.
+
+A step is a prompt or a command, by what its entry resolves to:
+
+- **Prompt step** (`*.md`) — the prompt, with the issue ref appended, handed
+  to `claude -p` in the container.
+- **Command step** (any other entry; it must be executable, or pre-flight
+  refuses the manifest) — the executable run in the container instead of
+  `claude -p`, for work with one right answer, such as starting the app and
+  shooting pages. Its directory is mounted read-only at `/formann-step`; it
+  runs from the runner-checkout with the issue ref as `$1`, `RUNNER_ISSUE` and
+  `RUNNER_FEATURE` set, stdin from `/dev/null`, the same image, network,
+  mounts and consumer env as a prompt step, and nothing of Claude's: no OAuth
+  token, no dispatch env, and every `ANTHROPIC_*` / `CLAUDE_CODE_*` variable
+  unset. Its stdout is `<NN>-<step>-<label>.stdout.log`, its stderr
+  `….stderr.log`, and its last 20 lines of stdout `….summary.md`. Its outcome
+  is judged as a prompt step's is (below): the snapshot change, the exit code,
+  and a closing `BLOCKED: <dependency>` line, the last non-blank line of its
+  stdout. Like a prompt step, a command step that ends Blocked posts the
+  `Blocked` comment itself, through the binding's Comment verb, before the
+  line: the pass count is read from those comments, so without one the step
+  is retried every pass and never left for a human. A non-zero exit is `gate-failed` with an abort flag. Commits it makes
+  are published like any step's. It is never retried: neither the transport
+  retry nor the window retry applies, since its exit is its outcome.
 
 The default manifest is a single entry `review-and-gate.md`, which runs the
 fused review-and-gate prompt at `framework/runner/steps/review-and-gate.md`.

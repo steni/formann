@@ -282,18 +282,14 @@ finished_pass() {
   [ "$(classify_post_drain_step 0 "preview service")" = "blocked" ]
 }
 
-@test "post_drain_command_blocked_dep — only the last non-blank stdout line counts" {
+@test "command_blocked_dependency — only the last non-blank stdout line counts" {
   local f="$BATS_TEST_TMPDIR/out"
   printf 'working\nBLOCKED:  preview service  \n\n' >"$f"
-  [ "$(post_drain_command_blocked_dep "$f")" = "preview service" ]
+  [ "$(command_blocked_dependency "$f")" = "preview service" ]
   printf 'BLOCKED: x\nthen recovered\n' >"$f"
-  [ -z "$(post_drain_command_blocked_dep "$f")" ]
+  [ -z "$(command_blocked_dependency "$f")" ]
 }
 
-@test "post_drain_step_kind — .md is a prompt, anything else a command" {
-  [ "$(post_drain_step_kind /a/review.md)" = "prompt" ]
-  [ "$(post_drain_step_kind /a/open-pr.sh)" = "command" ]
-}
 
 # === The due rule ============================================================
 

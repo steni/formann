@@ -1,8 +1,14 @@
 # Post-implement steps manifest.
-# Each non-blank, non-comment line is a prompt path relative to the prompt roots.
+# Each non-blank, non-comment line is a step path relative to the step roots.
 # Resolution searches the consumer root (runner/) first, then the framework root
 # (.formann/runner/steps/); the first match wins. Consumer files shadow framework
-# prompts of the same relative path.
+# steps of the same relative path.
+#
+# A *.md entry is a prompt step, handed to claude in the sandbox. Any other
+# entry is a command step: an executable the runner runs in the sandbox with the
+# issue ref as $1 (RUNNER_ISSUE and RUNNER_FEATURE set, no Claude token), judged
+# by its exit code and a closing `BLOCKED: <dependency>` line like a prompt step.
+# An entry that is neither is refused at pre-flight.
 #
 # The step label shown in output is the filename without its .md extension.
 # Subfolders are supported (e.g. custom/my-review.md). Paths with .. or a

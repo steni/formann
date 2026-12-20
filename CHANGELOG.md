@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- AFK runner: a post-implement manifest entry that is not a `*.md` prompt is a **command step**,
+  an executable the runner runs in a fresh sandbox container instead of `claude -p`, for work
+  with one right answer. It runs with the issue ref as `$1`, `RUNNER_ISSUE` and `RUNNER_FEATURE`
+  set, stdin from `/dev/null`, its directory mounted read-only at `/formann-step`, and no Claude
+  token or `ANTHROPIC_*` / `CLAUDE_CODE_*` variable. Its stdout is the step's `.stdout.log`, and
+  it is judged as a prompt step is: the snapshot change, the exit code (non-zero writes an abort
+  flag) and a closing `BLOCKED: <dependency>` line, after posting its own `Blocked` comment as a
+  prompt step does. It is never retried. A post-implement entry that is neither a prompt nor
+  executable is refused at pre-flight; the post-drain phase is unchanged.
 - **Auto-merge opt-in** (#39, ADR-0015): whether a feature may be merged without a person is
   decided while it is grilled. `grill-with-docs` asks it ("what does it touch?"), and on a yes
   `/to-prd` runs `.formann/runner/auto-merge-opt-in grant <feature>` once the feature's parent

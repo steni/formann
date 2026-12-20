@@ -1,16 +1,32 @@
 #!/usr/bin/env bash
 # resolve-manifest.sh — pure manifest resolver for the AFK runner.
 #
-# Sourceable. The only exported function is `resolve_manifest`. No globals
+# Sourceable. Exports `resolve_manifest`, `manifest_step_kind` and
+# `unrunnable_steps`. No globals
 # are modified; no I/O beyond the function's own stdin/stdout/stderr.
+
+# manifest_step_kind: what kind of step a resolved manifest entry is.
+#
+# A `*.md` entry is a prompt, handed to `claude -p`; any other entry is a
+# command, executed as it is. Pure: decided from the path alone.
+#
+# Args:   $1 — the entry's resolved path
+# Stdout: `prompt` or `command`
+manifest_step_kind() {
+  case "$1" in
+    *.md) echo "prompt" ;;
+    *)    echo "command" ;;
+  esac
+}
 
 # resolve_manifest: parse and validate a post-implement step manifest.
 #
-# Each non-comment, non-blank line is a path relative to a prompt root.
+# Each non-comment, non-blank line is a path relative to a step root.
 # Resolution searches the consumer root first, then the framework root;
-# the first match wins. Consumer files shadow framework prompts of the
+# the first match wins. Consumer files shadow framework steps of the
 # same relative path. The step label is derived from the filename without
-# its `.md` extension.
+# its `.md` extension. A `*.md` entry is a prompt step; any other entry is a
+# command step (manifest_step_kind), which unrunnable_steps checks.
 #
 # Validation rules:
 #   - Leading `/` is rejected (absolute paths not allowed).
@@ -84,5 +100,27 @@ resolve_manifest() {
     printf '%s' "$output_buf"
   fi
 
+  [ "$errors" -eq 0 ]
+}
+
+# unrunnable_steps: the command steps of a resolved manifest that cannot run.
+#
+# A post-implement walk runs a command step as it is, so one that is not
+# executable is refused at pre-flight rather than failing an issue's walk.
+# (The post-drain phase does not call this: a step it cannot run fails that
+# feature's phase, not the runner.)
+#
+# Args:   $1 — resolved manifest (label<TAB>path lines, from resolve_manifest)
+# Stderr: one diagnostic per command step that is not executable.
+# Exit:   0 when every command step is executable; 1 otherwise.
+unrunnable_steps() {
+  local resolved="$1" label path errors=0
+  while IFS=$'\t' read -r label path; do
+    [ -z "$label" ] && continue
+    if [ "$(manifest_step_kind "$path")" = "command" ] && [ ! -x "$path" ]; then
+      printf 'unrunnable step "%s": %s is neither a prompt (*.md) nor executable\n' "$label" "$path" >&2
+      errors=$((errors + 1))
+    fi
+  done <<< "$resolved"
   [ "$errors" -eq 0 ]
 }

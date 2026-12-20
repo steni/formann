@@ -135,6 +135,11 @@ RUNNER_BLOCKED_PATH="$RUNNER_STATE_DIR/blocked"
 # operates against this working tree.
 RUNNER_CONTAINER_REPO_PATH="/repo"
 
+# Path inside the container where a command step's directory mounts,
+# read-only: the post-implement walk runs `<this>/<executable> <ref>`
+# (run_command_container).
+RUNNER_CONTAINER_STEP_PATH="/formann-step"
+
 # Consumer-repo-relative directory that holds the post-implement manifest
 # and any consumer-supplied prompt files referenced by it. The installer seeds
 # runner/Dockerfile and runner/manifest.md into this directory; consumer

@@ -119,29 +119,6 @@ check_post_drain_manifest() {
   fi
 }
 
-# `prompt` for a `.md` entry, `command` for anything else. Pure.
-post_drain_step_kind() {
-  case "$1" in
-    *.md) echo "prompt" ;;
-    *)    echo "command" ;;
-  esac
-}
-
-# The dependency named by a command's closing `BLOCKED: <dependency>` line
-# (the last non-blank line of its stdout), or empty. Pure — reads the file.
-post_drain_command_blocked_dep() {
-  local file="$1" last
-  [ -f "$file" ] || return 0
-  last="$(sed -e 's/[[:space:]]*$//' "$file" | awk 'NF { l = $0 } END { print l }')"
-  case "$last" in
-    BLOCKED:*)
-      last="${last#BLOCKED:}"
-      last="$(printf '%s' "$last" | sed 's/^[[:space:]]*//')"
-      printf '%s' "$last"
-      ;;
-  esac
-}
-
 # Map a step's exit code and Blocked dependency to its outcome. Pure.
 #   $1 = exit code  $2 = dependency from the BLOCKED: line (may be empty)
 # Stdout: ok | failed | blocked
@@ -194,7 +171,7 @@ run_post_drain_step() {
   local feature="$1" label="$2" path="$3" log_base="$4"
   local rc=0
   POST_DRAIN_STEP_DEP=""
-  if [ "$(post_drain_step_kind "$path")" = "prompt" ]; then
+  if [ "$(manifest_step_kind "$path")" = "prompt" ]; then
     POST_DRAIN_STEP_LOG="$log_base.stdout.jsonl"
     local prompt_text model_args=()
     prompt_text="$(cat "$path")"$'\n'"$feature"
@@ -225,7 +202,7 @@ run_post_drain_step() {
       ( cd "$HOST_REPO" && RUNNER_FEATURE="$feature" "$path" "$feature" ) \
         </dev/null >"$POST_DRAIN_STEP_LOG" 2>"$log_base.stderr.log" || rc=$?
     fi
-    [ "$rc" -eq 0 ] && POST_DRAIN_STEP_DEP="$(post_drain_command_blocked_dep "$POST_DRAIN_STEP_LOG")"
+    [ "$rc" -eq 0 ] && POST_DRAIN_STEP_DEP="$(command_blocked_dependency "$POST_DRAIN_STEP_LOG")"
     tail -n 20 "$POST_DRAIN_STEP_LOG" >"$log_base.summary.md"
   fi
   # `|` is the record delimiter.

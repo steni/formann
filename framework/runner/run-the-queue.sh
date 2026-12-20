@@ -528,6 +528,23 @@ blocked_dependency() {
   ' 2>/dev/null || true
 }
 
+# The dependency a command step named in its closing `BLOCKED: <dependency>`
+# line — the last non-blank line of its stdout — or empty. The same step
+# contract as blocked_dependency, read from plain text instead of an event
+# stream. Surrounding whitespace is trimmed. Pure — reads only the named file.
+command_blocked_dependency() {
+  local file="$1" last
+  [ -f "$file" ] || return 0
+  last="$(sed -e 's/[[:space:]]*$//' "$file" | awk 'NF { l = $0 } END { print l }')"
+  case "$last" in
+    BLOCKED:*)
+      last="${last#BLOCKED:}"
+      last="$(printf '%s' "$last" | sed 's/^[[:space:]]*//')"
+      printf '%s' "$last"
+      ;;
+  esac
+}
+
 # The issue's Blocked pass count, read from the tracker through the active
 # binding's `blocked-passes` script on the role surface (Blocked comments
 # since the issue's latest Implementation comment — see each binding's
@@ -2272,6 +2289,10 @@ check_manifest() {
   if ! RESOLVED_MANIFEST="$(resolve_manifest "$manifest_text" "$HERE/steps" "$(judges_dir)/$RUNNER_CONSUMER_PROMPTS_DIR" 2>&1)"; then
     fail_invariant "manifest" "$RESOLVED_MANIFEST"
   fi
+  local unrunnable
+  if ! unrunnable="$(unrunnable_steps "$RESOLVED_MANIFEST" 2>&1)"; then
+    fail_invariant "manifest" "$unrunnable"
+  fi
   RESOLVED_FAST_MANIFEST=""
   local fast_manifest_path
   fast_manifest_path="$(judges_dir)/$RUNNER_FAST_MANIFEST_FILE"
@@ -2280,6 +2301,9 @@ check_manifest() {
     fast_manifest_text="$(cat "$fast_manifest_path")"
     if ! RESOLVED_FAST_MANIFEST="$(resolve_manifest "$fast_manifest_text" "$HERE/steps" "$(judges_dir)/$RUNNER_CONSUMER_PROMPTS_DIR" 2>&1)"; then
       fail_invariant "manifest" "$RESOLVED_FAST_MANIFEST"
+    fi
+    if ! unrunnable="$(unrunnable_steps "$RESOLVED_FAST_MANIFEST" 2>&1)"; then
+      fail_invariant "manifest" "$unrunnable"
     fi
   fi
 }
@@ -2719,6 +2743,19 @@ collect_consumer_env() {
 run_sandbox_container() {
   local log_base="$1"
   shift
+  # A command step (`--command-step <dir> <env-lines>`, run_command_container)
+  # gets <dir> mounted read-only at RUNNER_CONTAINER_STEP_PATH, <env-lines>
+  # added to its environment, its stdout as plain text in <base>.stdout.log,
+  # and neither the OAuth token nor RUNNER_DISPATCH_ENV (both are Claude's;
+  # RUNNER_COMMAND_STEP_SHIM unsets any other ANTHROPIC_* / CLAUDE_CODE_*
+  # variable inside the container).
+  local step_dir="" step_env="" stdout_file="$log_base.stdout.jsonl"
+  if [ "${1:-}" = "--command-step" ]; then
+    step_dir="$2"
+    step_env="$3"
+    shift 3
+    stdout_file="$log_base.stdout.log"
+  fi
   local cid_file
   cid_file="$HOST_RUNNER_STATE/dispatch.cid"
   rm -f "$cid_file"
@@ -2792,6 +2829,14 @@ run_sandbox_container() {
   local consumer_env
   consumer_env="$(collect_consumer_env "$HOST_REPO/runner/sandbox-env" "$binding_env")" || return 1
 
+  local token_env="CLAUDE_CODE_OAUTH_TOKEN=$TOKEN" dispatch_env step_mounts=()
+  dispatch_env="$(printf '%s\n' "${RUNNER_DISPATCH_ENV[@]}")"
+  if [ -n "$step_dir" ]; then
+    token_env=""
+    dispatch_env="$step_env"
+    step_mounts=("-v" "$step_dir:$RUNNER_CONTAINER_STEP_PATH:ro")
+  fi
+
   # The default branch as the host resolves it (#19). Inside the sandbox the
   # runner-checkout's own origin/HEAD is an accident of clone time, so steps
   # that need the default branch (issue-commits) read RUNNER_DEFAULT_BRANCH.
@@ -2817,10 +2862,11 @@ run_sandbox_container() {
     -v "$HOST_REPO/.formann:$RUNNER_CONTAINER_REPO_PATH/.formann:ro" \
     -v "$HOST_REPO/docs/formann:$RUNNER_CONTAINER_REPO_PATH/docs/formann:ro" \
     ${claude_mounts[@]+"${claude_mounts[@]}"} \
+    ${step_mounts[@]+"${step_mounts[@]}"} \
     -v "$MVN_VOLUME:$RUNNER_CONTAINER_M2_PATH" \
     -v "$HOME/.m2/repository:/home/runner/.m2-host:ro" \
-    --env-file <(printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$TOKEN") \
-    --env-file <(printf '%s\n' "${RUNNER_DISPATCH_ENV[@]}") \
+    --env-file <(printf '%s\n' "$token_env") \
+    --env-file <(printf '%s\n' "$dispatch_env") \
     --env-file <(printf 'GIT_AUTHOR_NAME=%s\nGIT_AUTHOR_EMAIL=%s\nGIT_COMMITTER_NAME=%s\nGIT_COMMITTER_EMAIL=%s\n' \
       "$RUNNER_GIT_USER_NAME" "$RUNNER_GIT_USER_EMAIL" \
       "$RUNNER_GIT_USER_NAME" "$RUNNER_GIT_USER_EMAIL") \
@@ -2829,14 +2875,14 @@ run_sandbox_container() {
     --env-file <(printf '%s\n' "$default_branch_env") \
     "$IMAGE_NAME" \
     "$@" \
-    >"$log_base.stdout.jsonl" 2>"$log_base.stderr.log" &
+    </dev/null >"$stdout_file" 2>"$log_base.stderr.log" &
   local docker_pid=$!
 
   # Paint the liveness line on the controlling terminal while the container
   # runs. Per attempt on purpose: each retry attempt's redirect above
   # truncates the event stream, so the renderer's lifetime matches the
   # artifact it tails. No-op when disabled or detached.
-  start_liveness_renderer "$log_base.stdout.jsonl"
+  start_liveness_renderer "$stdout_file"
 
   # `wait` is interruptible by traps. main() runs with `set -e`, but a
   # signal-interrupted wait exits non-zero; capture rc explicitly.
@@ -3255,6 +3301,28 @@ run_item_container() {
     --append-system-prompt "$RUNNER_DISPATCH_PREAMBLE" \
     --disallowed-tools "${RUNNER_DISALLOWED_DISPATCH_TOOLS[@]}" \
     "${model_args[@]+"${model_args[@]}"}"
+}
+
+# Run inside a command step's container before the step itself: unsets every
+# ANTHROPIC_* and CLAUDE_CODE_* variable the image may set, then execs the
+# step with its arguments. `bash -c "$RUNNER_COMMAND_STEP_SHIM" <name> <step> <ref>`.
+RUNNER_COMMAND_STEP_SHIM='for v in $(compgen -e); do case "$v" in ANTHROPIC_*|CLAUDE_CODE_*) unset "$v" ;; esac; done; exec "$@"'
+
+# Command-step wrapper: runs the manifest item's executable in a fresh sandbox
+# container (same image, network, mounts and consumer env as a prompt step),
+# with the issue ref as $1, RUNNER_ISSUE and RUNNER_FEATURE set, stdin from
+# /dev/null, and no Claude token. Its stdout goes to <base>.stdout.log and its
+# stderr to <base>.stderr.log. Never retried: a command's exit is its outcome,
+# so neither the transport nor the window retry applies.
+#
+# Args: $1 = ref  $2 = feature  $3 = log base  $4 = the executable's host path
+run_command_container() {
+  local ref="$1" feature="$2" log_base="$3" step_path="$4"
+  with_claim_refresher run_sandbox_container "$log_base" \
+    --command-step "$(dirname "$step_path")" \
+    "$(printf 'RUNNER_ISSUE=%s\nRUNNER_FEATURE=%s' "$ref" "$feature")" \
+    bash -c "$RUNNER_COMMAND_STEP_SHIM" formann-step \
+    "$RUNNER_CONTAINER_STEP_PATH/$(basename "$step_path")" "$ref"
 }
 
 # === Runner remote registration =============================================
@@ -3858,14 +3926,24 @@ walk_post_implement_steps() {
     RUNNER_LIVENESS_STAGE="$item_label"
     RUNNER_LIVENESS_STARTED_AT="$item_started_at"
 
-    local item_rc=0
-    run_item_container "$ref" "$item_log_base" "$item_path" || item_rc=$?
-    local item_attempts="${TRANSPORT_RETRY_ATTEMPTS:-1}"
-    local item_window_gave_up="${WINDOW_RETRY_GAVE_UP:-0}"
+    # A prompt step is a `claude -p` turn whose stdout is an event stream; a
+    # command step runs its executable once, stdout plain text, never retried.
+    local item_rc=0 item_kind item_stdout item_attempts=1 item_window_gave_up=0
+    item_kind="$(manifest_step_kind "$item_path")"
+    if [ "$item_kind" = "command" ]; then
+      item_stdout="$item_log_base.stdout.log"
+      run_command_container "$ref" "$feature" "$item_log_base" "$item_path" || item_rc=$?
+      # The command's last lines are its per-step readable summary.
+      tail -n 20 "$item_stdout" >"$item_log_base.summary.md" 2>/dev/null || : >"$item_log_base.summary.md"
+    else
+      item_stdout="$item_log_base.stdout.jsonl"
+      run_item_container "$ref" "$item_log_base" "$item_path" || item_rc=$?
+      item_attempts="${TRANSPORT_RETRY_ATTEMPTS:-1}"
+      item_window_gave_up="${WINDOW_RETRY_GAVE_UP:-0}"
+      # Extract the agent's closing message into the per-step readable summary.
+      extract_result_summary "$item_stdout" >"$item_log_base.summary.md"
+    fi
     total_attempts="$item_attempts"
-
-    # Extract the agent's closing message into the per-step readable summary.
-    extract_result_summary "$item_log_base.stdout.jsonl" >"$item_log_base.summary.md"
 
     local post_item_head
     post_item_head="$(git -C "$HOST_CHECKOUT" rev-parse HEAD 2>/dev/null || true)"
@@ -3880,7 +3958,7 @@ walk_post_implement_steps() {
     # code (is_transport_crash's two-rung contract). The structured verdict is
     # authoritative even on a clean exit, so the call is unconditional.
     local item_transport_crash=false
-    if is_transport_crash "$item_log_base.stdout.jsonl" "$item_rc"; then
+    if [ "$item_kind" = "prompt" ] && is_transport_crash "$item_stdout" "$item_rc"; then
       item_transport_crash=true
     fi
 
@@ -3924,7 +4002,11 @@ walk_post_implement_steps() {
     # is the dispatch-record delimiter, so it is replaced in the name.
     local item_blocked=false item_blocked_dep="" item_blocked_passes=0
     if [ "$item_rc" = "0" ]; then
-      item_blocked_dep="$(blocked_dependency "$item_log_base.stdout.jsonl")"
+      if [ "$item_kind" = "command" ]; then
+        item_blocked_dep="$(command_blocked_dependency "$item_stdout")"
+      else
+        item_blocked_dep="$(blocked_dependency "$item_stdout")"
+      fi
       if [ -n "$item_blocked_dep" ]; then
         item_blocked=true
         item_blocked_dep="${item_blocked_dep//|//}"
@@ -4017,7 +4099,7 @@ walk_post_implement_steps() {
         local flag_type="technical"
         [ "$item_transport_crash" = "true" ] && flag_type="transport"
         [ "$item_window_gave_up" = "1" ] && flag_type="window"
-        write_abort_flag "$feature" "$nn" "$item_label" "$item_rc" "$item_log_base.stdout.jsonl" "$flag_type"
+        write_abort_flag "$feature" "$nn" "$item_label" "$item_rc" "$item_stdout" "$flag_type"
         if [ "$item_has_runner_commits" -eq 1 ]; then
           if ! propagate_feature "$feature" "$ref" "$pre_item_head"; then
             local halt_duration

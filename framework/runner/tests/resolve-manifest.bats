@@ -281,3 +281,36 @@ teardown() {
   grep -q "nonexistent1.md" "$stderr_file"
   grep -q "nonexistent2.md" "$stderr_file"
 }
+
+# === Step kinds: a prompt or a command =======================================
+
+@test "manifest_step_kind — a .md entry is a prompt, anything else a command" {
+  [ "$(manifest_step_kind /a/review.md)" = "prompt" ]
+  [ "$(manifest_step_kind /a/commit-evidence)" = "command" ]
+  [ "$(manifest_step_kind /a/open-pr.sh)" = "command" ]
+}
+
+@test "resolve_manifest — an executable entry resolves as a command step beside prompts" {
+  printf '#!/bin/sh\n' >"$CONSUMER_ROOT/commit-evidence"
+  chmod +x "$CONSUMER_ROOT/commit-evidence"
+  run --separate-stderr resolve_manifest $'review-and-gate.md\ncommit-evidence' "$FW_ROOT" "$CONSUMER_ROOT"
+  assert_success
+  assert_output "$(printf 'review-and-gate\t%s\ncommit-evidence\t%s' "$FW_ROOT/review-and-gate.md" "$CONSUMER_ROOT/commit-evidence")"
+}
+
+@test "unrunnable_steps — a command step that is not executable is named; prompts and executables pass" {
+  printf '#!/bin/sh\n' >"$CONSUMER_ROOT/commit-evidence"
+  printf '#!/bin/sh\n' >"$CONSUMER_ROOT/runnable"
+  chmod +x "$CONSUMER_ROOT/runnable"
+  local resolved
+  resolved="$(resolve_manifest $'review-and-gate.md\nrunnable\ncommit-evidence' "$FW_ROOT" "$CONSUMER_ROOT")"
+  run --separate-stderr unrunnable_steps "$resolved"
+  assert_failure
+  [[ "$stderr" == *'unrunnable step "commit-evidence"'*"neither a prompt (*.md) nor executable"* ]]
+  [[ "$stderr" != *'"runnable"'* ]]
+  [[ "$stderr" != *'review-and-gate'* ]]
+
+  chmod +x "$CONSUMER_ROOT/commit-evidence"
+  run unrunnable_steps "$resolved"
+  assert_success
+}
